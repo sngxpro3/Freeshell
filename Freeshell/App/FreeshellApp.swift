@@ -116,8 +116,8 @@ struct RootView: View {
 extension View {
     @ViewBuilder
     func badgeCompat(_ count: Int) -> some View {
-        if #available(iOS 15.0, *) {
-            self.badge(count == 0 ? nil : count)
+        if #available(iOS 15.0, *), count > 0 {
+            self.badge(count)
         } else {
             self
         }

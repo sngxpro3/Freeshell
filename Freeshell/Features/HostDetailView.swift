@@ -71,7 +71,7 @@ struct HostDetailView: View {
                         .padding(.horizontal, 28).padding(.vertical, 10)
                 }
             }
-            .buttonStyle(BorderedButtonStyle())
+            .buttonStyle(DefaultButtonStyle())
             .disabled(connecting)
             Spacer()
         }

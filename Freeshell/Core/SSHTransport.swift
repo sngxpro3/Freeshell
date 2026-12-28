@@ -285,7 +285,7 @@ enum ProxyDialer {
         return try await promise.futureResult.get()
     }
 
-    private final class ByteCollector: ChannelInboundHandler {
+    private final class ByteCollector: ChannelInboundHandler, RemovableChannelHandler {
         typealias InboundIn = ByteBuffer
         private var buffer: [UInt8] = []
         private let count: Int

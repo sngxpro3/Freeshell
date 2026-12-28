@@ -124,8 +124,9 @@ final class GlueHandler: ChannelInboundHandler {
 }
 
 /// SOCKS5 服务端握手（no-auth + CONNECT，支持 IPv4/域名/IPv6），成功后与 direct-tcpip 通道胶合。
-final class SOCKS5ServerHandler: ChannelInboundHandler {
+final class SOCKS5ServerHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
     private var buffer: [UInt8] = []
     private var stage = 0
     private let openRemote: (String, Int) async throws -> Channel

@@ -32,7 +32,7 @@ final class SFTPService: ObservableObject {
     @Published var errorText: String?
     @Published var isLoading = false
 
-    private var client: SFTPClient?
+    private var client: Citadel.SFTPClient?
     private var connection: SSHConnection?
 
     @MainActor
@@ -54,21 +54,26 @@ final class SFTPService: ObservableObject {
         defer { isLoading = false }
         do {
             let names = try await client.listDirectory(atPath: currentPath)
-            files = names.compactMap { name -> RemoteFile? in
+            var mapped: [RemoteFile] = []
+            for name in names {
                 // listDirectory 返回 [SFTPMessage.Name]，每个含 components
-                name.components.map { component in
-                    let isDir = (component.attributes.permissions ?? 0) & 0o170000 == 0o040000
-                    return RemoteFile(
-                        name: component.filename,
-                        path: joinPath(currentPath, component.filename),
-                        isDirectory: isDir,
-                        size: component.attributes.size ?? 0,
-                        permissions: component.attributes.permissions,
-                        modifiedAt: component.attributes.accessModificationTime?.modificationTime)
-                }.first
+                guard let component = name.components.first else { continue }
+                let permissions: UInt32 = component.attributes.permissions ?? 0
+                let isDir = permissions & 0o170000 == 0o040000
+                mapped.append(RemoteFile(
+                    name: component.filename,
+                    path: joinPath(currentPath, component.filename),
+                    isDirectory: isDir,
+                    size: component.attributes.size ?? 0,
+                    permissions: component.attributes.permissions,
+                    modifiedAt: component.attributes.accessModificationTime?.modificationTime))
             }
-            .filter { $0.name != "." && $0.name != ".." }
-            .sorted { ($0.isDirectory ? 0 : 1, $0.name.lowercased()) < ($1.isDirectory ? 0 : 1, $1.name.lowercased()) }
+            mapped = mapped.filter { $0.name != "." && $0.name != ".." }
+            mapped.sort {
+                if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
+                return $0.name.lowercased() < $1.name.lowercased()
+            }
+            files = mapped
             errorText = nil
         } catch {
             errorText = error.localizedDescription
@@ -146,7 +151,7 @@ final class SFTPService: ObservableObject {
             FileManager.default.createFile(atPath: localURL.path, contents: nil)
             let handle = try FileHandle(forWritingTo: localURL)
             defer { try? handle.close() }
-            try await client.withFile(filePath: file.path, flags: [.read]) { remote in
+            try await client.withFile(filePath: file.path, flags: [SFTPOpenFileFlags.read]) { remote in
                 var offset: UInt64 = 0
                 while true {
                     let chunk = try await remote.read(from: offset, length: 64 * 1024)
@@ -191,7 +196,7 @@ final class SFTPService: ObservableObject {
             let handle = try FileHandle(forReadingFrom: localURL)
             defer { try? handle.close() }
             let remotePath = joinPath(currentPath, name)
-            try await client.withFile(filePath: remotePath, flags: [.write, .create, .truncate]) { remote in
+            try await client.withFile(filePath: remotePath, flags: [SFTPOpenFileFlags.write, .create, .truncate]) { remote in
                 var offset: UInt64 = 0
                 while true {
                     let data = handle.readData(ofLength: 64 * 1024)
@@ -222,7 +227,7 @@ final class SFTPService: ObservableObject {
 
     func readText(file: RemoteFile, maxBytes: Int = 512 * 1024) async throws -> String {
         guard let client else { throw FreeshellError.message(L10n.t("sftp.notconnected")) }
-        return try await client.withFile(filePath: file.path, flags: [.read]) { remote in
+        return try await client.withFile(filePath: file.path, flags: [SFTPOpenFileFlags.read]) { remote in
             let buffer = try await remote.read(from: 0, length: UInt32(maxBytes))
             return String(buffer: buffer)
         }
@@ -232,7 +237,7 @@ final class SFTPService: ObservableObject {
     func writeText(file: RemoteFile, text: String) async {
         guard let client else { return }
         do {
-            try await client.withFile(filePath: file.path, flags: [.write, .create, .truncate]) { remote in
+            try await client.withFile(filePath: file.path, flags: [SFTPOpenFileFlags.write, .create, .truncate]) { remote in
                 var buffer = ByteBuffer()
                 buffer.writeString(text)
                 try await remote.write(buffer, at: 0)

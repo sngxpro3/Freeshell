@@ -39,7 +39,7 @@ final class TerminalSession: ObservableObject, Identifiable {
     }
 
     @MainActor
-    func connect(state appState: AppState, passwordOverride: String? = nil) async {
+    func connect(state appState: AppState, passwordOverride: String? = nil) async throws {
         guard state != .connecting else { return }
         userClosed = false
         state = .connecting
