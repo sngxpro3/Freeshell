@@ -310,7 +310,7 @@ private struct MetricBar: View {
             .frame(height: 6)
             Text(Fmt.percent(value))
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .monospacedDigit()
+                
                 .frame(width: 36, alignment: .trailing)
         }
     }
@@ -471,7 +471,7 @@ private struct SmallView: View {
                     .lineLimit(1)
             }
             .font(.system(size: 10, design: .rounded))
-            .monospacedDigit()
+            
             .foregroundColor(.secondary)
 
             HStack(spacing: 8) {
@@ -517,7 +517,7 @@ private struct HostRow: View {
                 if host.online {
                     Text("↓ \(Fmt.rate(host.netRxRate))  ↑ \(Fmt.rate(host.netTxRate))")
                         .font(.system(size: 10, design: .rounded))
-                        .monospacedDigit()
+                        
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 } else {
@@ -617,7 +617,7 @@ private struct AccessoryCircularView: View {
                 VStack(spacing: 0) {
                     Text(host.online ? Fmt.percent(host.cpuPercent) : L("widget.unknown"))
                         .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .monospacedDigit()
+                        
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                     Text(L("widget.cpu_short"))
@@ -661,7 +661,7 @@ private struct AccessoryRectangularView: View {
                     Fmt.percent(host.diskPercent)
                 ))
                 .font(.system(size: 11, design: .rounded))
-                .monospacedDigit()
+                
                 .lineLimit(1)
                 UpdatedFooter(entry: entry, compact: true)
             }
