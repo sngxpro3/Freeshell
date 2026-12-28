@@ -19,14 +19,15 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: build-ios-${{ github.ref }}
-  cancel-in-progress: false
 
 jobs:
   build:
     name: Build unsigned IPA (iOS 14+)
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-15]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
       - name: Checkout
@@ -93,14 +94,14 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Freeshell-ipa
+          name: Freeshell-ipa-${{ matrix.runner }}
           path: |
             dist/Freeshell.ipa
             dist/Freeshell.ipa.sha256
           if-no-files-found: error
 
       - name: Publish Release v1.0.0
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && matrix.runner == 'macos-26' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
