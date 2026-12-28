@@ -192,7 +192,7 @@ public struct HostProfile: Identifiable, Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case id, name, hostname, port, username, group, tags, isFavorite, lastConnectedAt
         case identityID, authKind, keyID, startupCommand, defaultDirectory, tmuxSession
-        case themeID, jumpHostID, proxy, forwards, monitorEnabled, sortIndex, createdAt, updatedAt
+        case themeID, jumpHostID, proxy, forwards, monitorEnabled, fontSize, sortIndex, createdAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
