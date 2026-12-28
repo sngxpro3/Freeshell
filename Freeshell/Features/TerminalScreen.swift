@@ -269,6 +269,10 @@ struct SnippetPickerView: View {
                     }) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(snippet.name).foregroundColor(.primary)
+                            if !snippet.detail.isEmpty {
+                                Text(snippet.detail).font(.caption).foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
                             Text(snippet.command).font(.caption).foregroundColor(.secondary)
                                 .lineLimit(1)
                         }

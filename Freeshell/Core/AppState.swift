@@ -56,6 +56,42 @@ final class AppState: ObservableObject {
             ]
             save()
         }
+        seedPresetSnippets()
+    }
+
+    /// 预置片段版本化补种：新预置对老用户也会出现一次，不覆盖/不重复已有片段，
+    /// 用户删掉的预置不补回。已播种 ID 存 UserDefaults，不进配置导出。
+    private func seedPresetSnippets() {
+        let defaults = UserDefaults.standard
+        let key = "freeshell.presetSnippets.seededIDs"
+        let seeded = Set((defaults.stringArray(forKey: key) ?? []).compactMap { UUID(uuidString: $0) })
+        let bundle = presetLocalizationBundle()
+        let merged = PresetSnippets.merge(into: snippets, seededIDs: seeded) { l10nKey in
+            bundle.localizedString(forKey: l10nKey, value: l10nKey, table: nil)
+        }
+        if merged.seededIDs != seeded {
+            defaults.set(merged.seededIDs.map { $0.uuidString }.sorted(), forKey: key)
+        }
+        if merged.added > 0 {
+            snippets = merged.snippets
+            save()
+        }
+    }
+
+    /// 与 LanguageManager 相同的有效语言判定（设置优先，其次系统），供播种时解析文案。
+    private func presetLocalizationBundle() -> Bundle {
+        let code: String
+        switch settings.language {
+        case "zh-Hans": code = "zh-Hans"
+        case "en": code = "en"
+        default:
+            code = (Locale.preferredLanguages.first ?? "en").hasPrefix("zh") ? "zh-Hans" : "en"
+        }
+        if let path = Bundle.main.path(forResource: code, ofType: "lproj"),
+           let bundle = Bundle(path: path) {
+            return bundle
+        }
+        return .main
     }
 
     func load() {

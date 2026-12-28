@@ -299,16 +299,20 @@ public struct Snippet: Identifiable, Codable, Equatable {
     public var group: String
     /// command 中提取出的变量名（有序去重），保存时由 SnippetEngine 填充。
     public var variables: [String]
+    /// 一行说明（预置片段播种时按语言填充；用户片段可为空）。
+    public var detail: String
 
-    public init(id: UUID = UUID(), name: String = "", command: String = "", group: String = "", variables: [String] = []) {
+    public init(id: UUID = UUID(), name: String = "", command: String = "", group: String = "",
+                variables: [String] = [], detail: String = "") {
         self.id = id
         self.name = name
         self.command = command
         self.group = group
         self.variables = variables
+        self.detail = detail
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, command, group, variables }
+    private enum CodingKeys: String, CodingKey { case id, name, command, group, variables, detail }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -317,6 +321,7 @@ public struct Snippet: Identifiable, Codable, Equatable {
         command = try c.value(.command, default: "")
         group = try c.value(.group, default: "")
         variables = try c.value(.variables, default: [String]())
+        detail = try c.value(.detail, default: "")
     }
 }
 

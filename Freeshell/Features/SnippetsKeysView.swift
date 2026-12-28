@@ -19,6 +19,9 @@ struct SnippetsView: View {
                 ForEach(state.snippets) { snippet in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(snippet.name)
+                        if !snippet.detail.isEmpty {
+                            Text(snippet.detail).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                        }
                         Text(snippet.command).font(.caption).foregroundColor(.secondary).lineLimit(2)
                         if !snippet.group.isEmpty {
                             Text(snippet.group).font(.caption2).foregroundColor(.secondary)
