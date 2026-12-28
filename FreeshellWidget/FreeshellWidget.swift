@@ -41,6 +41,9 @@
 
 import WidgetKit
 import SwiftUI
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
 import FreeshellKit
 
 // MARK: - 本地化
@@ -810,10 +813,86 @@ struct ServerStatusWidget: Widget {
     }
 }
 
+// MARK: - Live Activity（iOS 16.1+，与桌面小组件共用同一 appex）
+
+#if canImport(ActivityKit)
+/// 会话状态 Live Activity：锁屏横幅 + 灵动岛。状态文案由主 App 本地化后传入，
+/// 扩展不发起 SSH、不持有凭据；低版本系统不注册此组件，桌面小组件照常。
+@available(iOSApplicationExtension 16.1, *)
+struct SessionLiveActivityWidget: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: SessionActivityAttributes.self) { context in
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(context.state.connected ? Color.green : Color.orange)
+                    .frame(width: 10, height: 10)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(context.attributes.hostName)
+                        .font(.headline).lineLimit(1)
+                    Text(context.state.statusText)
+                        .font(.caption).foregroundColor(.secondary).lineLimit(1)
+                }
+                Spacer()
+                if let ms = context.state.latencyMs {
+                    Text("\(ms) ms")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+            }
+            .padding(14)
+            .widgetURL(URL(string: "freeshell://host/\(context.attributes.hostID)"))
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(context.state.connected ? Color.green : Color.orange)
+                            .frame(width: 9, height: 9)
+                        Text(context.attributes.hostName).lineLimit(1)
+                    }
+                    .font(.caption)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    if let ms = context.state.latencyMs {
+                        Text("\(ms) ms")
+                            .font(.system(.caption, design: .monospaced))
+                    }
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    Text(context.state.statusText)
+                        .font(.caption).foregroundColor(.secondary).lineLimit(1)
+                }
+            } compactLeading: {
+                Circle()
+                    .fill(context.state.connected ? Color.green : Color.orange)
+                    .frame(width: 9, height: 9)
+            } compactTrailing: {
+                if let ms = context.state.latencyMs {
+                    Text("\(ms)")
+                        .font(.system(.caption2, design: .monospaced))
+                } else {
+                    Image(systemName: "terminal").font(.caption2)
+                }
+            } minimal: {
+                Circle()
+                    .fill(context.state.connected ? Color.green : Color.orange)
+                    .frame(width: 9, height: 9)
+            }
+            .widgetURL(URL(string: "freeshell://host/\(context.attributes.hostID)"))
+        }
+    }
+}
+#endif
+
 @main
 struct FreeshellWidgetBundle: WidgetBundle {
     var body: some Widget {
         ServerStatusWidget()
+        #if canImport(ActivityKit)
+        if #available(iOSApplicationExtension 16.1, *) {
+            SessionLiveActivityWidget()
+        }
+        #endif
     }
 }
 

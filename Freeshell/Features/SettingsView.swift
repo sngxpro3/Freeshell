@@ -1,5 +1,6 @@
 import SwiftUI
 import CryptoKit
+import UserNotifications
 import FreeshellKit
 
 struct SettingsView: View {
@@ -91,6 +92,36 @@ struct SettingsView: View {
                             in: 1...10, step: 1) {
                         Text(lm.tf("settings.monitor.interval", Int(state.settings.monitorIntervalSeconds)))
                     }
+                    Toggle(lm.t("settings.collapsebanner"), isOn: Binding(
+                        get: { state.settings.collapseLoginBanner },
+                        set: { state.settings.collapseLoginBanner = $0; state.save() }))
+                    Stepper(value: Binding(
+                        get: { state.settings.terminalHorizontalPadding },
+                        set: { state.settings.terminalHorizontalPadding = $0; state.save() }),
+                            in: 0...16, step: 2) {
+                        Text(lm.tf("settings.terminal.padding",
+                                   Int(state.settings.terminalHorizontalPadding)))
+                    }
+                    NavigationLink(destination: KeyboardBarOrderView()
+                                    .environmentObject(state).environmentObject(lm)) {
+                        Label(lm.t("settings.keyboardbar.order"), systemImage: "keyboard")
+                    }
+                }
+                Section(header: Text(lm.t("settings.connection")),
+                        footer: Text(lm.t("settings.background.note"))) {
+                    Toggle(lm.t("settings.liveactivity"), isOn: Binding(
+                        get: { state.settings.liveActivityEnabled },
+                        set: { state.settings.liveActivityEnabled = $0; state.save() }))
+                    Toggle(lm.t("settings.disconnect.notify"), isOn: Binding(
+                        get: { state.settings.disconnectNotifyEnabled },
+                        set: { value in
+                            state.settings.disconnectNotifyEnabled = value
+                            state.save()
+                            if value {
+                                UNUserNotificationCenter.current()
+                                    .requestAuthorization(options: [.alert, .sound]) { _, _ in }
+                            }
+                        }))
                 }
                 Section(header: Text(lm.t("keys.title"))) {
                     Button(action: { showKeys = true }) {
@@ -262,7 +293,7 @@ struct SettingsView: View {
     }
 
     private func exportAltStore() {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.1"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.2"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         // size 在 App 内无法得知，省略该字段（仓库 altstore-source.json 带真实大小）。
         let source = AltStoreSource.freeshell(
@@ -322,6 +353,45 @@ struct LicensesView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(name)
             Text(license).font(.caption).foregroundColor(.secondary)
+        }
+    }
+}
+
+
+/// 键盘条核心键顺序编辑：拖动排序，保存到设置；可一键恢复默认。
+struct KeyboardBarOrderView: View {
+    @EnvironmentObject var state: AppState
+    @EnvironmentObject var lm: LanguageManager
+    @State private var order: [String] = []
+
+    var body: some View {
+        List {
+            Section(footer: Text(lm.t("settings.keyboardbar.order.footer"))) {
+                ForEach(order, id: \.self) { id in
+                    HStack {
+                        Image(systemName: "line.3.horizontal").foregroundColor(.secondary)
+                        Text(KeyboardBarLayout.label(for: id))
+                            .font(.system(.body, design: .monospaced))
+                    }
+                }
+                .onMove { indices, newOffset in
+                    order.move(fromOffsets: indices, toOffset: newOffset)
+                    state.settings.keyboardBarOrder = order
+                    state.save()
+                }
+            }
+            Section {
+                Button(lm.t("settings.keyboardbar.order.reset")) {
+                    order = KeyboardBarLayout.defaultCoreOrder
+                    state.settings.keyboardBarOrder = []
+                    state.save()
+                }
+            }
+        }
+        .environment(\.editMode, .constant(.active))
+        .navigationBarTitle(lm.t("settings.keyboardbar.order"), displayMode: .inline)
+        .onAppear {
+            order = KeyboardBarLayout.coreOrder(saved: state.settings.keyboardBarOrder)
         }
     }
 }

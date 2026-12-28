@@ -15,6 +15,7 @@ struct HostListView: View {
     @State private var passwordInput = ""
     @State private var pingResults: [UUID: Double] = [:]
     @State private var showImport = false
+    @State private var deployKeyHost: HostProfile?
     @State private var importText = ""
 
     struct HostKeyPrompt: Identifiable {
@@ -102,6 +103,10 @@ struct HostListView: View {
                     .environmentObject(state).environmentObject(lm)
             }
             .sheet(isPresented: $showImport) { importSheet }
+            .sheet(item: $deployKeyHost) { host in
+                DeployKeyView(host: host)
+                    .environmentObject(state).environmentObject(lm)
+            }
             .alert(item: $hostKeyPrompt) { prompt in
                 Alert(
                     title: Text(prompt.changed ? lm.t("hostkey.changed.title") : lm.t("hostkey.unknown.title")),
@@ -208,6 +213,9 @@ struct HostListView: View {
                 state.save()
             }) {
                 Label(lm.t("hosts.duplicate"), systemImage: "doc.on.doc")
+            }
+            Button(action: { deployKeyHost = host }) {
+                Label(lm.t("deploykey.title"), systemImage: "key")
             }
             Button(action: { ping(host) }) {
                 Label(lm.t("hosts.ping"), systemImage: "antenna.radiowaves.left.and.right")

@@ -73,6 +73,15 @@ struct HostEditView: View {
                         }
                     }
                 }
+                Section(footer: Text(lm.t("host.auth.2fa.note"))) {
+                    HStack {
+                        Text(lm.t("host.auth.2fa")).foregroundColor(.secondary)
+                        Spacer()
+                        Text(lm.t("host.auth.2fa.unsupported"))
+                            .font(.caption).foregroundColor(.orange)
+                    }
+                    .disabled(true)
+                }
                 Section(header: Text(lm.t("host.session"))) {
                     field(lm.t("host.defaultdir"), text: $defaultDirectory)
                     field(lm.t("host.tmux"), text: $tmuxSession)

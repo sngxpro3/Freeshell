@@ -133,6 +133,8 @@ public struct HostProfile: Identifiable, Codable, Equatable {
     public var proxy: ProxyConfig?
     public var forwards: [ForwardRule]
     public var monitorEnabled: Bool
+    /// 按主机记住的终端字号，0 表示用全局默认。
+    public var fontSize: Double
     public var sortIndex: Int
     public var createdAt: Date
     public var updatedAt: Date
@@ -157,6 +159,7 @@ public struct HostProfile: Identifiable, Codable, Equatable {
                 proxy: ProxyConfig? = nil,
                 forwards: [ForwardRule] = [],
                 monitorEnabled: Bool = true,
+                fontSize: Double = 0,
                 sortIndex: Int = 0,
                 createdAt: Date = Date(),
                 updatedAt: Date = Date()) {
@@ -180,6 +183,7 @@ public struct HostProfile: Identifiable, Codable, Equatable {
         self.proxy = proxy
         self.forwards = forwards
         self.monitorEnabled = monitorEnabled
+        self.fontSize = fontSize
         self.sortIndex = sortIndex
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -213,6 +217,7 @@ public struct HostProfile: Identifiable, Codable, Equatable {
         proxy = try c.decodeIfPresent(ProxyConfig.self, forKey: .proxy)
         forwards = try c.value(.forwards, default: [ForwardRule]())
         monitorEnabled = try c.value(.monitorEnabled, default: true)
+        fontSize = try c.value(.fontSize, default: 0)
         sortIndex = try c.value(.sortIndex, default: 0)
         createdAt = try c.value(.createdAt, default: Date())
         updatedAt = try c.value(.updatedAt, default: Date())

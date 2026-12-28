@@ -15,6 +15,40 @@ struct AppSettings: Codable, Equatable {
     var webDAVUsername: String = ""
     var syncKind: String = "none" // none / webdav / icloud
     var language: String = "system" // system / zh-Hans / en
+    /// 登录提示（MOTD）折叠成一行，默认开。
+    var collapseLoginBanner: Bool = true
+    /// 终端左右内边距（pt）。
+    var terminalHorizontalPadding: Double = 6
+    /// 键盘条核心键顺序（key id 列表，空表示默认顺序）。
+    var keyboardBarOrder: [String] = []
+    /// iOS 16.1+ Live Activity 显示会话状态，默认开（低版本自动忽略）。
+    var liveActivityEnabled: Bool = true
+    /// 会话意外断开时发本地通知，默认开。
+    var disconnectNotifyEnabled: Bool = true
+
+    init() {}
+
+    // 自定义解码：旧版本 JSON 缺少新字段时回退默认值，避免升级后整份配置读不出来。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        appLockEnabled = try c.decodeIfPresent(Bool.self, forKey: .appLockEnabled) ?? false
+        lockWithBiometrics = try c.decodeIfPresent(Bool.self, forKey: .lockWithBiometrics) ?? true
+        clipboardAutoClearSeconds = try c.decodeIfPresent(Int.self, forKey: .clipboardAutoClearSeconds) ?? 0
+        defaultFontSize = try c.decodeIfPresent(Double.self, forKey: .defaultFontSize) ?? 13
+        defaultThemeID = try c.decodeIfPresent(String.self, forKey: .defaultThemeID) ?? "midnight"
+        keepScreenAwake = try c.decodeIfPresent(Bool.self, forKey: .keepScreenAwake) ?? true
+        autoReconnect = try c.decodeIfPresent(Bool.self, forKey: .autoReconnect) ?? true
+        monitorIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .monitorIntervalSeconds) ?? 2
+        webDAVURL = try c.decodeIfPresent(String.self, forKey: .webDAVURL) ?? ""
+        webDAVUsername = try c.decodeIfPresent(String.self, forKey: .webDAVUsername) ?? ""
+        syncKind = try c.decodeIfPresent(String.self, forKey: .syncKind) ?? "none"
+        language = try c.decodeIfPresent(String.self, forKey: .language) ?? "system"
+        collapseLoginBanner = try c.decodeIfPresent(Bool.self, forKey: .collapseLoginBanner) ?? true
+        terminalHorizontalPadding = try c.decodeIfPresent(Double.self, forKey: .terminalHorizontalPadding) ?? 6
+        keyboardBarOrder = try c.decodeIfPresent([String].self, forKey: .keyboardBarOrder) ?? []
+        liveActivityEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveActivityEnabled) ?? true
+        disconnectNotifyEnabled = try c.decodeIfPresent(Bool.self, forKey: .disconnectNotifyEnabled) ?? true
+    }
 }
 
 struct AppData: Codable {

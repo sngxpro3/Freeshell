@@ -151,6 +151,11 @@ struct SessionsView: View {
                                         Text(session.title).font(.caption).foregroundColor(.secondary)
                                             .lineLimit(1)
                                     }
+                                    Spacer()
+                                    if session.state == .connected, let ms = session.latencyMs {
+                                        Text("\(Int(ms.rounded())) ms")
+                                            .font(.caption2).foregroundColor(.secondary)
+                                    }
                                 }
                             }
                         }

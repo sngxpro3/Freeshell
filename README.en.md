@@ -15,7 +15,7 @@ No account · No subscription · No tracking · Unlimited servers · iOS 14+
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**Current version v1.0.1 (2)** · Developer: 公众号少年歌行pro
+**Current version v1.0.2 (3)** · Developer: 公众号少年歌行pro
 
 📣 Telegram channel [@sngxpost](https://t.me/sngxpost) — releases and updates
 
@@ -51,12 +51,16 @@ Status: ✅ Implemented · 🔶 Partial (with limits) · 🧩 Reserved (interfac
 | Hosts | Per-host startup command / default directory / tmux session / theme | ✅ |
 | Auth | Password, Ed25519 / RSA / ECDSA keys, reusable identities | ✅ |
 | Auth | Generate Ed25519 in app, import OpenSSH/PEM private keys (with passphrase) | 🔶 ECDSA OpenSSH format and RSA PEM not supported yet, see below |
-| Auth | Keyboard-interactive 2FA | 🧩 Not implemented in Citadel 0.9.2; interface reserved |
+| Auth | One-tap public key deployment (idempotent authorized_keys append + key-login verification) | ✅ |
+| Auth | Keyboard-interactive 2FA | 🧩 Structurally unsupported in Citadel 0.9.2 / swift-nio-ssh 0.3.2; clearly labeled disabled in UI |
 | Auth | Host fingerprint TOFU with strong change warning | ✅ |
 | Terminal | SwiftTerm engine, xterm-256color / truecolor, link detection, copy/paste | ✅ |
-| Terminal | Keyboard bar: Esc/Ctrl/Alt/Tab/arrows/Home/End/PgUp/PgDn | ✅ |
+| Terminal | Login message (MOTD) collapses to one tappable line (can be turned off) | ✅ |
+| Terminal | Two-row keyboard bar: core keys fully visible & reorderable, symbol row, sticky Ctrl/Alt highlight, long-press arrow repeat, dismiss keyboard | ✅ |
+| Terminal | Pinch + slider font size (remembered per host), side padding, scrollback find, copy line, monitor/SFTP shortcuts | ✅ |
 | Terminal | Multi-session, font size, 5 themes, keep awake, CJK IME | ✅ |
-| Terminal | Auto-reconnect with backoff, keepalive, auto tmux attach | ✅ |
+| Terminal | Latency display, reconnect countdown with cancel, network-switch recovery, disconnect notifications, auto tmux attach | ✅ |
+| Terminal | Live Activity session status (iOS 16.1+, silent degradation when signing does not support it) | ✅ |
 | Terminal | Mosh | 🧩 Transport interface reserved only, no fake UI |
 | SFTP | Browse, upload/download (Files/iCloud), mkdir/rename/delete, chmod | ✅ |
 | SFTP | Text editing, log/text preview, transfer queue with progress | ✅ |
@@ -66,7 +70,7 @@ Status: ✅ Implemented · 🔶 Partial (with limits) · 🧩 Reserved (interfac
 | Forwarding | Local forwarding, dynamic SOCKS5 forwarding | ✅ |
 | Forwarding | Remote forwarding, agent forwarding | 🧩 Not exposed by Citadel 0.9.2; reserved |
 | Network | Jump-host chains, SOCKS5 / HTTP proxy | ✅ |
-| Productivity | Snippets with variables, multi-host batch execution | ✅ |
+| Productivity | 13 preset snippets (auto-seeded for existing users) + custom snippets with variables, multi-host batch execution | ✅ |
 | Productivity | Shortcuts / App Intents (iOS 16+), `freeshell://` deep links | ✅ |
 | Widgets | Small/medium/large info panels, lock-screen widgets (iOS 16+) | ✅ |
 | Sync | Encrypted export/import (AES-GCM + PBKDF2) | ✅ |
@@ -86,17 +90,21 @@ Status: ✅ Implemented · 🔶 Partial (with limits) · 🧩 Reserved (interfac
 - Three auth methods: password, key, and reusable Identity (username + password/key shared across hosts).
 - Generate an Ed25519 key pair in the app; copy the public key into `~/.ssh/authorized_keys` for passwordless login.
 - Import private keys: OpenSSH-format Ed25519 / RSA (with passphrase, bcrypt KDF + AES-CTR decryption) and PEM ECDSA P-256. ECDSA in OpenSSH format and RSA in PEM are limited by Citadel 0.9.2 and fail with a clear error, never silently.
-- Keyboard-interactive 2FA: Citadel 0.9.2 does not implement keyboard-interactive, so keyboard-interactive-only servers cannot log in yet; the interface is reserved.
+- One-tap public key deployment: from the host context menu, host detail, or terminal menu — generate or pick an Ed25519 key, log in with your password, idempotently append the public key to `~/.ssh/authorized_keys` (no duplicates, 700/600 permissions), verify key login, optionally switch the host to key auth. It only guides; it never modifies sshd, and afterwards suggests considering disabling password login.
+- Keyboard-interactive 2FA: source-level verification shows Citadel 0.9.2 and its swift-nio-ssh 0.3.2 dependency have no keyboard-interactive support in auth methods, message types, or the state machine, and a custom delegate cannot work around it; the host editor labels it "Not Supported". 2FA-only servers cannot log in yet; key/password servers are unaffected. Real support needs a forked SSH library patch, tracked for later evaluation.
 - Credentials live only in the iOS Keychain (this device, after first unlock); config files hold metadata only. Optional Face ID app lock on top.
 - Host fingerprint TOFU: first connection asks you to verify the fingerprint; later connections check it, and a changed fingerprint triggers a strong warning that requires manual confirmation. Never silently accepted.
 
 ## ⌨️ Terminal
 
 - SwiftTerm 1.21.0 engine: xterm-256color, truecolor, scrollback, tappable links, OSC52 copy.
-- Built-in keyboard bar: Esc, sticky Ctrl/Alt, Tab, arrows, Home/End, PgUp/PgDn, C-c/C-d/C-z/C-l, common symbols, paste.
+- The login message (MOTD) collapses to a single "Login message ›" line by default; tap to read or copy the full text, or turn collapsing off in Settings. If no prompt is recognized, output is shown as-is — never swallowed.
+- Two-row keyboard bar: the core row (Esc/Ctrl/Alt/Tab/arrows/Home/End) is flexibly sized so every key is fully visible, and its order can be drag-customized in Settings; the symbol row scrolls horizontally with a fade hint and holds PgUp/PgDn, `| ~ / - _ : ;` and more symbols, C-c/C-d/C-z/C-l, and paste. Sticky Ctrl/Alt highlight and also apply to the next soft-keyboard character; arrows repeat on long-press; the bar includes a dismiss-keyboard key and spacing above it so the input line does not stick to the bar.
+- Font size by pinch or slider, remembered per host; adjustable terminal side padding. Terminal menu shortcuts: find in scrollback (prev/next + count), copy line, snippets, monitor, SFTP, deploy public key; long-press to select word/line, tap links to open.
 - Multiple simultaneous sessions with a session switcher; swipe to close.
 - Adjustable font size, 5 themes (Midnight / Dracula / Solarized / Paper / Matrix), keep-screen-awake.
-- Auto-reconnect with exponential backoff (up to 8 attempts), 30-second keepalive, network-change awareness; with a tmux session configured, reconnecting re-attaches to your original session.
+- The status bar shows connected latency (ms); disconnects show the reason with an auto-reconnect countdown (exponential backoff, up to 8 attempts) that can be cancelled; Wi-Fi/cellular switches probe and recover automatically with a notice; unexpected disconnects can post a local notification (toggleable). With a tmux session configured, reconnecting re-attaches to your original session.
+- Live Activity (iOS 16.1+): session/reconnect status and latency on the Lock Screen and Dynamic Island, sharing the widget extension; silently degrades when signing does not support it. Settings include a bilingual note on iOS background keep-alive limits.
 - iOS limitation: the system suspends the app in the background, so SSH cannot stay connected indefinitely — this is a platform limit. tmux + auto-reconnect is the standard answer. Mosh has only a reserved Transport interface; v1 does not claim support.
 
 ## 📁 SFTP Files
@@ -128,6 +136,7 @@ A FinalShell-style server status panel on your phone:
 - Lock-screen widgets (iOS 16+): circular / rectangular / inline. Tapping a widget deep-links via `freeshell://host/<id>` to that host.
 - Widgets never open SSH: the main app samples and writes a snapshot to the App Group container; the extension only reads it. Snapshots older than 30 minutes are labeled stale instead of pretending to be live. If your signing tool strips the App Group entitlement, widgets show a degraded placeholder; keep the App Group when re-signing to restore them.
 - Shortcuts / App Intents (iOS 16+): "Open Freeshell" and "Server Status", with bilingual titles.
+- 13 preset command snippets (system overview, disk ranking, port usage, Docker, logs, with `{{variables}}`), bilingual; existing users get them seeded once on upgrade without overwriting existing snippets, and deleted presets are not re-added.
 - Interactive widget buttons (iOS 17+) are intentionally not faked in v1 — deep links only; see source comments for why.
 
 ## 🔄 Backup & Sync
@@ -179,8 +188,19 @@ A FinalShell-style server status panel on your phone:
 - [ ] Background/foreground, network drop and reconnect, tmux auto-attach work
 - [ ] Switch Chinese/English in Settings; UI updates immediately
 - [ ] Encrypted export, delete a host, import and verify it is restored
+- [ ] v1.0.2: MOTD collapse bar opens full text; End fully visible, symbol row scrolls, sticky Ctrl, long-press arrow repeat, custom key order applies
+- [ ] v1.0.2: pinch/slider font size remembered per host; scrollback find, copy line, terminal-menu monitor/SFTP work
+- [ ] v1.0.2: latency in status bar, reconnect countdown and cancel, Wi-Fi/5G switch recovery, disconnect notification
+- [ ] v1.0.2: one-tap key deployment succeeds and re-deploying does not duplicate; Live Activity (iOS 16.1+) shows on Lock Screen
 
 ## 📝 Changelog
+
+### v1.0.2 (3) — 2026-12-28
+
+- Terminal UX: login message (MOTD) collapses to one tappable line (toggleable); spacing above the keyboard bar plus a dismiss-keyboard key; two-row keyboard bar (core keys including End fully visible, scrolling symbol row with fade hint, sticky Ctrl/Alt highlight, long-press arrow repeat, drag-customizable core order); pinch + slider font size remembered per host; terminal side padding; terminal menu shortcuts for scrollback find, copy line, snippets, monitor and SFTP.
+- Connection reliability: latency in the status bar and session list; disconnect reason + reconnect countdown + cancel; Wi-Fi/cellular switch auto-recovery with notice; iOS 16.1+ Live Activity for session/reconnect status (silent degradation under self-signing); disconnect local notifications; bilingual iOS background keep-alive note in Settings; one-tap public key deployment (idempotent authorized_keys append, 700/600, key-login verification, guidance only — never edits sshd).
+- Snippets: the 13 preset snippets ship in this release; existing users are seeded without overwriting or deleting their snippets, deleted presets stay deleted, bilingual with working variables.
+- Keyboard-interactive 2FA, honestly: structurally unsupported in Citadel 0.9.2 / swift-nio-ssh 0.3.2; the UI labels it disabled instead of pretending.
 
 ### v1.0.1 (2) — 2026-12-28
 

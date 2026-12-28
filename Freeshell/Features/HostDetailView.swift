@@ -10,6 +10,7 @@ struct HostDetailView: View {
     @State private var session: TerminalSession?
     @State private var connecting = false
     @State private var errorText: String?
+    @State private var showDeployKey = false
     @StateObject private var sftp = SFTPService()
     @StateObject private var monitor = MonitorService()
     @StateObject private var forwarding = ForwardingService()
@@ -28,7 +29,7 @@ struct HostDetailView: View {
             if let session, session.state == .connected || segment == 0 {
                 Group {
                     if segment == 0 {
-                        TerminalScreen(session: session)
+                        TerminalScreen(session: session, onOpenMonitor: { segment = 2 }, onOpenSFTP: { segment = 1 })
                     } else if segment == 1 {
                         SFTPView(service: sftp)
                     } else if segment == 2 {
@@ -50,6 +51,10 @@ struct HostDetailView: View {
         }
         .onDisappear {
             monitor.stop()
+        }
+        .sheet(isPresented: $showDeployKey) {
+            DeployKeyView(host: host)
+                .environmentObject(state).environmentObject(lm)
         }
         .alert(isPresented: Binding(get: { errorText != nil },
                                      set: { if !$0 { errorText = nil } })) {
@@ -88,6 +93,10 @@ struct HostDetailView: View {
                 .buttonStyle(DefaultButtonStyle())
                 .disabled(connecting)
             }
+            Button(action: { showDeployKey = true }) {
+                Label(lm.t("deploykey.title"), systemImage: "key")
+            }
+            .disabled(connecting)
             Spacer()
         }
         .padding(.top, 60)
