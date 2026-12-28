@@ -6,6 +6,16 @@ import NIOSSH
 import Network
 import FreeshellKit
 
+/// 待用户确认的主机指纹（首次连接或指纹变更）。确认前连接被拒绝，绝不自动信任。
+struct PendingHostKey: Equatable {
+    var hostname: String
+    var port: Int
+    var fingerprint: String
+    var publicKey: String
+    var changed: Bool
+    var expectedFingerprint: String?
+}
+
 enum SessionState: Equatable {
     case idle
     case connecting
@@ -21,6 +31,10 @@ final class TerminalSession: ObservableObject, Identifiable {
     @Published var state: SessionState = .idle
     @Published var title: String
     @Published var lastError: String?
+    /// 非 nil 表示连接因主机指纹未确认被拒绝，UI 应提供「信任并连接」。
+    @Published var pendingHostKey: PendingHostKey?
+    /// 密码提示输入的密码（仅内存保留，供信任后重连；成功后写入 Keychain 并清除）。
+    private var lastPasswordOverride: String?
 
     private(set) var connection: SSHConnection?
     private var writer: TTYStdinWriter?
@@ -44,19 +58,50 @@ final class TerminalSession: ObservableObject, Identifiable {
         userClosed = false
         state = .connecting
         lastError = nil
+        if let passwordOverride { lastPasswordOverride = passwordOverride }
         do {
             let conn = try await SSHConnector.connect(host: host, state: appState,
-                                                      passwordOverride: passwordOverride)
+                                                      passwordOverride: passwordOverride ?? lastPasswordOverride)
             connection = conn
+            pendingHostKey = nil
+            if let password = lastPasswordOverride, host.authKind == "password", host.identityID == nil {
+                KeychainStore.shared.set(password, for: KeychainStore.passwordAccount(hostID: host.id))
+            }
+            lastPasswordOverride = nil
             appState.markConnected(host.id)
             state = .connected
             startPTY(appState: appState)
             startKeepalive()
         } catch {
+            if let fsError = error as? FreeshellError {
+                switch fsError {
+                case .hostKeyUnknown(let hostname, let port, let fingerprint, let publicKey):
+                    pendingHostKey = PendingHostKey(hostname: hostname, port: port,
+                                                    fingerprint: fingerprint, publicKey: publicKey,
+                                                    changed: false, expectedFingerprint: nil)
+                case .hostKeyChanged(let hostname, let port, let fingerprint, let publicKey, let expected):
+                    pendingHostKey = PendingHostKey(hostname: hostname, port: port,
+                                                    fingerprint: fingerprint, publicKey: publicKey,
+                                                    changed: true, expectedFingerprint: expected)
+                default:
+                    break
+                }
+            }
             state = .disconnected(error.localizedDescription)
             lastError = error.localizedDescription
             throw error
         }
+    }
+
+    /// 用户在会话层确认指纹后：写入已知主机并立即重连。
+    @MainActor
+    func trustPendingHostKey(state appState: AppState) async throws {
+        guard let pending = pendingHostKey else { return }
+        appState.trustHost(hostname: pending.hostname, port: pending.port,
+                           fingerprint: pending.fingerprint,
+                           publicKeyData: Data(pending.publicKey.utf8))
+        pendingHostKey = nil
+        try await connect(state: appState)
     }
 
     private func startPTY(appState: AppState) {
@@ -141,6 +186,8 @@ final class TerminalSession: ObservableObject, Identifiable {
                     try await self.connect(state: appState)
                     return
                 } catch {
+                    // 指纹未确认/已变更：停自动重连，等用户在会话层确认，避免无限循环。
+                    if self.pendingHostKey != nil { break }
                     continue
                 }
             }
@@ -172,6 +219,8 @@ final class TerminalSession: ObservableObject, Identifiable {
         reconnectTask?.cancel()
         keepaliveTask?.cancel()
         ptyTask?.cancel()
+        pendingHostKey = nil
+        lastPasswordOverride = nil
         await connection?.close()
         connection = nil
         writer = nil
@@ -205,11 +254,22 @@ final class SessionManager: ObservableObject {
 
     @MainActor
     func openSession(host: HostProfile, state: AppState,
-                     passwordOverride: String? = nil) async throws -> TerminalSession {
-        let session = TerminalSession(host: host)
-        sessions.append(session)
-        activeSessionID = session.id
+                     passwordOverride: String? = nil,
+                     activate: Bool = true) async throws -> TerminalSession {
+        // 复用同主机已断开的会话（如指纹待确认的会话），避免每次尝试都堆一个新会话。
+        let session: TerminalSession
+        if let existing = sessions.last(where: {
+            $0.host.id == host.id && $0.connection == nil && $0.state != .connecting && $0.state != .connected
+        }) {
+            session = existing
+        } else {
+            session = TerminalSession(host: host)
+            sessions.append(session)
+        }
         try await session.connect(state: state, passwordOverride: passwordOverride)
+        // 连接成功后才切到会话页：失败（含指纹待确认）时留在当前页，
+        // 保证主机页的信任 Alert 能正常弹出。
+        if activate { activeSessionID = session.id }
         return session
     }
 

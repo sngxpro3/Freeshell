@@ -43,6 +43,14 @@ final class FormattingAndAltStoreTests: XCTestCase {
         XCTAssertEqual(versions?.first?["version"] as? String, "1.0.0")
         XCTAssertEqual(versions?.first?["minOSVersion"] as? String, "14.0")
         XCTAssertEqual(versions?.first?["size"] as? Int, 12_345_678)
+        // size 未知时省略字段，JSON 仍合法且可回读。
+        let noSize = AltStoreSource.freeshell(version: "1.0.1", buildVersion: "2",
+                                              downloadURL: "https://example.com/Freeshell.ipa")
+        let noSizeData = try noSize.jsonData()
+        let noSizeObject = try JSONSerialization.jsonObject(with: noSizeData) as? [String: Any]
+        let noSizeVersions = (noSizeObject?["apps"] as? [[String: Any]])?.first?["versions"] as? [[String: Any]]
+        XCTAssertNil(noSizeVersions?.first?["size"])
+        XCTAssertEqual(try JSONDecoder().decode(AltStoreSource.self, from: noSizeData), noSize)
         // 可回读为结构体。
         let decoded = try JSONDecoder().decode(AltStoreSource.self, from: data)
         XCTAssertEqual(decoded, source)

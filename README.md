@@ -15,7 +15,7 @@
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**当前版本 v1.0.0 (1)** · 开发者：公众号少年歌行pro
+**当前版本 v1.0.1 (2)** · 开发者：公众号少年歌行pro
 
 📣 Telegram 频道 [@sngxpost](https://t.me/sngxpost) — 新版本与更新通知
 
@@ -181,6 +181,12 @@ FinalShell 式的服务器状态面板，搬到手机上：
 - [ ] 加密导出后删除主机，再导入恢复正常
 
 ## 📝 更新日志
+
+### v1.0.1 (2) — 2026-12-28
+
+- 修复桌面图标不显示：AppIcon 改为 iPhone/iPad 全尺寸标准配置。
+- 修复首次连接主机指纹信任流程：连接成功前不再自动跳到会话页，终端横幅与主机详情页提供「信任并连接」，指纹变更强警告；自动重连遇到未确认指纹会停下等确认，不再循环。
+- 修复设置页「导出 AltStore 源」：版本号/build 跟随 App，下载地址按版本生成，文件大小未知时省略；按钮下新增分享说明小字。
 
 ### v1.0.0 (1) — 2026-12-28
 

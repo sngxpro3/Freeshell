@@ -85,11 +85,12 @@ public struct AltStoreVersion: Codable, Equatable {
     public var date: String
     public var localizedDescription: String?
     public var downloadURL: String
-    public var size: Int64
+    /// IPA 字节数；未知时为 nil，JSON 中省略该字段。
+    public var size: Int64?
     public var minOSVersion: String?
 
     public init(version: String, buildVersion: String? = nil, date: String,
-                localizedDescription: String? = nil, downloadURL: String, size: Int64,
+                localizedDescription: String? = nil, downloadURL: String, size: Int64? = nil,
                 minOSVersion: String? = nil) {
         self.version = version
         self.buildVersion = buildVersion
@@ -102,7 +103,7 @@ public struct AltStoreVersion: Codable, Equatable {
 
     /// 由 Date 构造（自动转 ISO8601）。
     public init(version: String, buildVersion: String? = nil, date: Date,
-                localizedDescription: String? = nil, downloadURL: String, size: Int64,
+                localizedDescription: String? = nil, downloadURL: String, size: Int64? = nil,
                 minOSVersion: String? = nil) {
         self.init(version: version, buildVersion: buildVersion,
                   date: ISO8601DateFormatter().string(from: date),
@@ -140,7 +141,7 @@ extension AltStoreSource {
     public static func freeshell(version: String,
                                  buildVersion: String? = nil,
                                  downloadURL: String,
-                                 size: Int64,
+                                 size: Int64? = nil,
                                  date: Date = Date(),
                                  releaseNotes: String? = nil,
                                  iconURL: String? = nil,

@@ -128,17 +128,32 @@ struct TerminalScreen: View {
     }
 
     private var statusBar: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(session.state == .connected ? Color.green : Color.orange)
-                .frame(width: 8, height: 8)
-            Text(statusText).font(.caption).foregroundColor(.secondary)
-            Spacer()
-            if session.state != .connected {
-                Button(lm.t("terminal.reconnect")) {
-                    Task { try? await session.connect(state: state) }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(session.state == .connected ? Color.green : Color.orange)
+                    .frame(width: 8, height: 8)
+                Text(statusText).font(.caption).foregroundColor(.secondary)
+                Spacer()
+                if session.state != .connected && session.pendingHostKey == nil {
+                    Button(lm.t("terminal.reconnect")) {
+                        Task { try? await session.connect(state: state) }
+                    }
+                    .font(.caption)
                 }
-                .font(.caption)
+            }
+            if let pending = session.pendingHostKey {
+                // 会话层指纹确认：首次连接核对指纹；指纹变更强警告。确认后写入已知主机并重连。
+                Text(lm.tf(pending.changed ? "hostkey.changed.message" : "hostkey.unknown.message",
+                           pending.hostname, pending.fingerprint))
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundColor(pending.changed ? .red : .orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(lm.t("hostkey.trust")) {
+                    Task { try? await session.trustPendingHostKey(state: state) }
+                }
+                .font(.caption.bold())
+                .disabled(session.state == .connecting)
             }
         }
         .padding(.horizontal, 12)

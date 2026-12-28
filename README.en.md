@@ -15,7 +15,7 @@ No account · No subscription · No tracking · Unlimited servers · iOS 14+
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**Current version v1.0.0 (1)** · Developer: 公众号少年歌行pro
+**Current version v1.0.1 (2)** · Developer: 公众号少年歌行pro
 
 📣 Telegram channel [@sngxpost](https://t.me/sngxpost) — releases and updates
 
@@ -181,6 +181,12 @@ A FinalShell-style server status panel on your phone:
 - [ ] Encrypted export, delete a host, import and verify it is restored
 
 ## 📝 Changelog
+
+### v1.0.1 (2) — 2026-12-28
+
+- Fixed the missing home-screen icon: AppIcon now uses the full standard iPhone/iPad size set.
+- Fixed the first-connection host-key trust flow: no auto-switch to the Sessions tab before connecting succeeds; the terminal banner and host detail page offer "Trust & Connect" with a strong warning on fingerprint change; auto-reconnect pauses for confirmation instead of looping.
+- Fixed Settings "Export AltStore Source": version/build follow the app, the download URL is generated per version, unknown size is omitted, and a caption under the button explains sharing for install/update.
 
 ### v1.0.0 (1) — 2026-12-28
 

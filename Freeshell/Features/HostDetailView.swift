@@ -25,7 +25,7 @@ struct HostDetailView: View {
             .pickerStyle(SegmentedPickerStyle())
             .padding(10)
 
-            if let session, session.state == .connected || segment == 0 && session.connection != nil {
+            if let session, session.state == .connected || segment == 0 {
                 Group {
                     if segment == 0 {
                         TerminalScreen(session: session)
@@ -63,16 +63,31 @@ struct HostDetailView: View {
             Image(systemName: "terminal").font(.largeTitle).foregroundColor(.secondary)
             Text("\(host.username.isEmpty ? "root" : host.username)@\(host.hostname):\(host.port)")
                 .foregroundColor(.secondary)
-            Button(action: connect) {
-                if connecting {
-                    ProgressView()
-                } else {
-                    Text(lm.t("hosts.connect"))
+            if let pending = session?.pendingHostKey {
+                Text(lm.tf(pending.changed ? "hostkey.changed.message" : "hostkey.unknown.message",
+                           pending.hostname, pending.fingerprint))
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(pending.changed ? .red : .orange)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                Button(action: trustAndConnect) {
+                    Text(lm.t("hostkey.trust"))
                         .padding(.horizontal, 28).padding(.vertical, 10)
                 }
+                .buttonStyle(DefaultButtonStyle())
+                .disabled(connecting)
+            } else {
+                Button(action: connect) {
+                    if connecting {
+                        ProgressView()
+                    } else {
+                        Text(lm.t("hosts.connect"))
+                            .padding(.horizontal, 28).padding(.vertical, 10)
+                    }
+                }
+                .buttonStyle(DefaultButtonStyle())
+                .disabled(connecting)
             }
-            .buttonStyle(DefaultButtonStyle())
-            .disabled(connecting)
             Spacer()
         }
         .padding(.top, 60)
@@ -83,7 +98,7 @@ struct HostDetailView: View {
         connecting = true
         Task {
             do {
-                let newSession = try await sessions.openSession(host: host, state: state)
+                let newSession = try await sessions.openSession(host: host, state: state, activate: false)
                 await MainActor.run {
                     session = newSession
                     connecting = false
@@ -92,7 +107,34 @@ struct HostDetailView: View {
             } catch {
                 await MainActor.run {
                     connecting = false
-                    errorText = error.localizedDescription
+                    // 指纹待确认：留在详情页，终端横幅/占位区提供「信任并连接」，不再只弹错误。
+                    if let existing = sessions.sessions.last(where: { $0.host.id == host.id }),
+                       existing.pendingHostKey != nil {
+                        session = existing
+                    } else {
+                        errorText = error.localizedDescription
+                    }
+                }
+            }
+        }
+    }
+
+    private func trustAndConnect() {
+        guard let session else { return }
+        connecting = true
+        Task {
+            do {
+                try await session.trustPendingHostKey(state: state)
+                await MainActor.run {
+                    connecting = false
+                    attachServices(session)
+                }
+            } catch {
+                await MainActor.run {
+                    connecting = false
+                    if session.pendingHostKey == nil {
+                        errorText = error.localizedDescription
+                    }
                 }
             }
         }

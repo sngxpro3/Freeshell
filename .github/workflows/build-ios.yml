@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Publish Release v1.0.0 with IPA + SHA256"
+        description: "Publish Release v1.0.1 with IPA + SHA256"
         type: boolean
         default: false
   push:
@@ -85,6 +85,13 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist" || true
           file "$APP_PATH/Freeshell"
+          echo "--- icon resources ---"
+          ls -la "$APP_PATH/Assets.car"
+          ls "$APP_PATH"/AppIcon*.png
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons' "$APP_PATH/Info.plist"
+          echo "--- localizations ---"
+          ls -d "$APP_PATH/zh-Hans.lproj" "$APP_PATH/en.lproj"
+          ls "$APP_PATH/PlugIns/FreeshellWidget.appex"
           mkdir -p Payload dist
           cp -R "$APP_PATH" Payload/
           zip -qry dist/Freeshell.ipa Payload
@@ -101,16 +108,16 @@ jobs:
             dist/Freeshell.ipa.sha256
           if-no-files-found: error
 
-      - name: Publish Release v1.0.0
+      - name: Publish Release v1.0.1
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && matrix.runner == 'macos-26' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            echo "Release v1.0.0 exists, uploading assets with --clobber"
-            gh release upload v1.0.0 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 --clobber
+          if gh release view v1.0.1 >/dev/null 2>&1; then
+            echo "Release v1.0.1 exists, uploading assets with --clobber"
+            gh release upload v1.0.1 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 --clobber
           else
-            gh release create v1.0.0 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 \
-              --title "Freeshell v1.0.0" \
-              --notes "首版发布 / First release. 未签名 IPA，需自行签名安装（AltStore / SideStore / TrollStore / 开发者证书）。最低 iOS 14.0。Unsigned IPA — sign it yourself. Minimum iOS 14.0. 详见 README 功能表与已知限制 / See README for the feature table and known limits."
+            gh release create v1.0.1 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 \
+              --title "Freeshell v1.0.1" \
+              --notes "v1.0.1 修复：桌面图标、首次连接主机指纹信任流程、AltStore 源导出（版本号随 App、含分享说明小字）。未签名 IPA，需自行签名安装（AltStore / SideStore / TrollStore / 开发者证书）。最低 iOS 14.0。Fixes: app icon, first-connection host-key trust flow, AltStore source export. Unsigned IPA — sign it yourself. Minimum iOS 14.0. 详见 README 更新日志 / See README changelog."
           fi

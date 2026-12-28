@@ -137,6 +137,7 @@
 "sessions.empty.title" = "No Sessions";
 "settings.about" = "About";
 "settings.altstore.export" = "Export AltStore Source";
+"settings.altstore.export.note" = "Export the AltStore source file so others can add it to install and receive updates.";
 "settings.applock" = "App Lock";
 "settings.autoreconnect" = "Auto Reconnect";
 "settings.backup" = "Backup & Restore";

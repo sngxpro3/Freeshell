@@ -23,6 +23,8 @@ struct HostListView: View {
         var fingerprint: String
         var publicKey: String
         var changed: Bool
+        var passwordOverride: String?
+        var savePassword: Bool = false
     }
 
     var filtered: [HostProfile] {
@@ -109,7 +111,8 @@ struct HostListView: View {
                         state.trustHost(hostname: prompt.host.hostname, port: prompt.host.port,
                                         fingerprint: prompt.fingerprint,
                                         publicKeyData: Data(prompt.publicKey.utf8))
-                        connect(prompt.host)
+                        connect(prompt.host, passwordOverride: prompt.passwordOverride,
+                                savePassword: prompt.savePassword)
                     },
                     secondaryButton: .cancel(Text(lm.t("common.cancel"))))
             }
@@ -281,10 +284,14 @@ struct HostListView: View {
                     switch error {
                     case .hostKeyUnknown(_, _, let fingerprint, let publicKey):
                         hostKeyPrompt = HostKeyPrompt(host: host, fingerprint: fingerprint,
-                                                      publicKey: publicKey, changed: false)
+                                                      publicKey: publicKey, changed: false,
+                                                      passwordOverride: passwordOverride,
+                                                      savePassword: savePassword)
                     case .hostKeyChanged(_, _, let fingerprint, let publicKey, _):
                         hostKeyPrompt = HostKeyPrompt(host: host, fingerprint: fingerprint,
-                                                      publicKey: publicKey, changed: true)
+                                                      publicKey: publicKey, changed: true,
+                                                      passwordOverride: passwordOverride,
+                                                      savePassword: savePassword)
                     default:
                         alertText = error.localizedDescription
                     }

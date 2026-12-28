@@ -148,9 +148,14 @@ struct SettingsView: View {
                     HStack {
                         Text(lm.t("settings.version"))
                         Spacer()
-                        Text("1.0.0 (1)").foregroundColor(.secondary)
+                        Text(appVersionText).foregroundColor(.secondary)
                     }
-                    Button(lm.t("settings.altstore.export")) { exportAltStore() }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button(lm.t("settings.altstore.export")) { exportAltStore() }
+                        Text(lm.t("settings.altstore.export.note"))
+                            .font(.caption).foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     NavigationLink(destination: LicensesView().environmentObject(lm)) {
                         Text(lm.t("settings.licenses"))
                     }
@@ -250,11 +255,19 @@ struct SettingsView: View {
         }
     }
 
+    private var appVersionText: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        return build.isEmpty ? version : "\(version) (\(build))"
+    }
+
     private func exportAltStore() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.1"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        // size 在 App 内无法得知，省略该字段（仓库 altstore-source.json 带真实大小）。
         let source = AltStoreSource.freeshell(
-            version: "1.0.0", buildVersion: "1",
-            downloadURL: "https://github.com/sngxpro3/Freeshell/releases/download/v1.0.0/Freeshell.ipa",
-            size: 0,
+            version: version, buildVersion: build,
+            downloadURL: "https://github.com/sngxpro3/Freeshell/releases/download/v\(version)/Freeshell.ipa",
             iconURL: "https://raw.githubusercontent.com/sngxpro3/Freeshell/main/docs/icon.png",
             website: "https://github.com/sngxpro3/Freeshell")
         if let data = try? source.jsonData() {

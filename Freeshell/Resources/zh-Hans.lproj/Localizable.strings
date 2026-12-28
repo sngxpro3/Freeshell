@@ -137,6 +137,7 @@
 "sessions.empty.title" = "暂无会话";
 "settings.about" = "关于";
 "settings.altstore.export" = "导出 AltStore 源";
+"settings.altstore.export.note" = "导出 AltStore 源文件，分享给他人添加后可直接安装并接收更新";
 "settings.applock" = "应用锁";
 "settings.autoreconnect" = "断线自动重连";
 "settings.backup" = "备份与恢复";
