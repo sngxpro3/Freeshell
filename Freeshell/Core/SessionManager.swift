@@ -1,0 +1,228 @@
+import Foundation
+import SwiftUI
+import Citadel
+import NIO
+import NIOSSH
+import Network
+import FreeshellKit
+
+enum SessionState: Equatable {
+    case idle
+    case connecting
+    case connected
+    case reconnecting(attempt: Int)
+    case disconnected(String?)
+}
+
+/// 一个终端会话：持有 SSH 连接与 PTY，输出喂给 SwiftTerm，输入来自键盘条/软键盘。
+final class TerminalSession: ObservableObject, Identifiable {
+    let id = UUID()
+    let host: HostProfile
+    @Published var state: SessionState = .idle
+    @Published var title: String
+    @Published var lastError: String?
+
+    private(set) var connection: SSHConnection?
+    private var writer: TTYStdinWriter?
+    private var ptyTask: Task<Void, Never>?
+    private var keepaliveTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var userClosed = false
+    var cols: Int = 80
+    var rows: Int = 24
+    var onOutput: ((ArraySlice<UInt8>) -> Void)?
+    var outputBuffer: [UInt8] = []
+
+    init(host: HostProfile) {
+        self.host = host
+        self.title = host.name.isEmpty ? host.hostname : host.name
+    }
+
+    @MainActor
+    func connect(state appState: AppState, passwordOverride: String? = nil) async {
+        guard state != .connecting else { return }
+        userClosed = false
+        state = .connecting
+        lastError = nil
+        do {
+            let conn = try await SSHConnector.connect(host: host, state: appState,
+                                                      passwordOverride: passwordOverride)
+            connection = conn
+            appState.markConnected(host.id)
+            state = .connected
+            startPTY(appState: appState)
+            startKeepalive()
+        } catch {
+            state = .disconnected(error.localizedDescription)
+            lastError = error.localizedDescription
+            throw error
+        }
+    }
+
+    private func startPTY(appState: AppState) {
+        guard let connection else { return }
+        ptyTask?.cancel()
+        ptyTask = Task { [weak self] in
+            guard let self else { return }
+            let request = SSHChannelRequestEvent.PseudoTerminalRequest(
+                wantReply: true, term: "xterm-256color",
+                terminalCharacterWidth: max(self.cols, 10),
+                terminalRowHeight: max(self.rows, 5),
+                terminalPixelWidth: 0, terminalPixelHeight: 0,
+                terminalModes: SSHTerminalModes([:]))
+            do {
+                try await connection.client.withPTY(request) { inbound, outbound in
+                    self.writer = outbound
+                    // 启动序列：默认目录 → tmux attach → 启动命令
+                    var startup: [String] = []
+                    if !self.host.defaultDirectory.isEmpty {
+                        startup.append("cd \(Self.shellQuoted(self.host.defaultDirectory))")
+                    }
+                    if !self.host.tmuxSession.isEmpty {
+                        startup.append("tmux new-session -A -s \(Self.shellQuoted(self.host.tmuxSession))")
+                    }
+                    if !self.host.startupCommand.isEmpty {
+                        startup.append(self.host.startupCommand)
+                    }
+                    if !startup.isEmpty {
+                        let line = startup.joined(separator: "; ") + "\n"
+                        try? await outbound.write(ByteBuffer(string: line))
+                    }
+                    for try await output in inbound {
+                        switch output {
+                        case .stdout(let buffer), .stderr(let buffer):
+                            let bytes = Array(buffer.readableBytesView)
+                            await MainActor.run {
+                                self.outputBuffer.append(contentsOf: bytes)
+                                if self.outputBuffer.count > 512 * 1024 {
+                                    self.outputBuffer.removeFirst(self.outputBuffer.count - 512 * 1024)
+                                }
+                                self.onOutput?(ArraySlice(bytes))
+                            }
+                        }
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    if !self.userClosed {
+                        self.state = .disconnected(error.localizedDescription)
+                        self.lastError = error.localizedDescription
+                        self.scheduleReconnect(appState: appState)
+                    }
+                }
+            }
+        }
+    }
+
+    private func startKeepalive() {
+        keepaliveTask?.cancel()
+        keepaliveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard let self, let connection = self.connection, connection.isConnected else { return }
+                _ = try? await connection.exec("true", maxResponseSize: 1024)
+            }
+        }
+    }
+
+    @MainActor
+    func scheduleReconnect(appState: AppState) {
+        guard appState.settings.autoReconnect, !userClosed else { return }
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            guard let self else { return }
+            var attempt = 0
+            while !Task.isCancelled, !self.userClosed, attempt < 8 {
+                attempt += 1
+                await MainActor.run { self.state = .reconnecting(attempt: attempt) }
+                let delay = min(pow(2.0, Double(attempt)), 30.0)
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                do {
+                    try await self.connect(state: appState)
+                    return
+                } catch {
+                    continue
+                }
+            }
+            await MainActor.run {
+                if !self.userClosed { self.state = .disconnected(self.lastError) }
+            }
+        }
+    }
+
+    func send(_ bytes: [UInt8]) {
+        guard let writer else { return }
+        Task { try? await writer.write(ByteBuffer(bytes: bytes)) }
+    }
+
+    func send(text: String) {
+        send(Array(text.utf8))
+    }
+
+    func resize(cols: Int, rows: Int) {
+        self.cols = cols
+        self.rows = rows
+        guard let writer else { return }
+        Task { try? await writer.changeSize(cols: cols, rows: rows, pixelWidth: 0, pixelHeight: 0) }
+    }
+
+    @MainActor
+    func close() async {
+        userClosed = true
+        reconnectTask?.cancel()
+        keepaliveTask?.cancel()
+        ptyTask?.cancel()
+        await connection?.close()
+        connection = nil
+        writer = nil
+        state = .idle
+    }
+
+    static func shellQuoted(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
+/// 多会话管理 + 网络变化感知。
+final class SessionManager: ObservableObject {
+    @Published var sessions: [TerminalSession] = []
+    @Published var activeSessionID: UUID?
+    private let pathMonitor = NWPathMonitor()
+    private var lastPathStatus: NWPath.Status?
+
+    init() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let previous = self.lastPathStatus
+            self.lastPathStatus = path.status
+            if previous != nil, previous != path.status, path.status == .satisfied {
+                // 网络恢复/切换：断开的会话由各自重连逻辑处理，这里只做标记
+                DispatchQueue.main.async { self.objectWillChange.send() }
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "freeshell.pathmonitor"))
+    }
+
+    @MainActor
+    func openSession(host: HostProfile, state: AppState,
+                     passwordOverride: String? = nil) async throws -> TerminalSession {
+        let session = TerminalSession(host: host)
+        sessions.append(session)
+        activeSessionID = session.id
+        try await session.connect(state: state, passwordOverride: passwordOverride)
+        return session
+    }
+
+    @MainActor
+    func closeSession(_ session: TerminalSession) async {
+        await session.close()
+        sessions.removeAll { $0.id == session.id }
+        if activeSessionID == session.id {
+            activeSessionID = sessions.last?.id
+        }
+    }
+
+    func session(id: UUID?) -> TerminalSession? {
+        sessions.first { $0.id == id }
+    }
+}

@@ -1,0 +1,36 @@
+Freeshell
+Copyright 2026 sngxpro3
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+Third-party components
+----------------------
+
+Citadel 0.9.2 (https://github.com/orlandos-nl/Citadel)
+MIT License, Copyright (c) 2022 Orlandos.
+Citadel includes OpenBSD-derived Blowfish/bcrypt code used to decrypt
+passphrase-protected OpenSSH private keys, under BSD/ISC terms as noted
+in the Citadel source tree.
+
+SwiftTerm 1.21.0 (https://github.com/migueldeicaza/SwiftTerm)
+MIT License, Copyright (c) Miguel de Icaza and contributors.
+
+SwiftNIO and swift-nio-ssh (https://github.com/apple/swift-nio,
+https://github.com/Joannis/swift-nio-ssh)
+Apache License 2.0.
+
+swift-crypto (https://github.com/apple/swift-crypto)
+Apache License 2.0.
+
+swift-log (https://github.com/apple/swift-log)
+Apache License 2.0.
+
+BigInt (https://github.com/attaswift/BigInt)
+MIT License, Copyright (c) Karoly Lorentey.
+
+ColorizeSwift (https://github.com/mtynior/ColorizeSwift)
+MIT License.
+
+Architecture references (no code copied): Pockterm (Apache-2.0),
+term.it (MIT), ShinobiTerm (MIT). FinalShell and Termius were used only
+as feature-comparison references; see docs/comparison.md.

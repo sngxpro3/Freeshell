@@ -1,0 +1,161 @@
+import SwiftUI
+import FreeshellKit
+
+struct HostDetailView: View {
+    @EnvironmentObject var state: AppState
+    @EnvironmentObject var sessions: SessionManager
+    @EnvironmentObject var lm: LanguageManager
+    var host: HostProfile
+    @State private var segment = 0
+    @State private var session: TerminalSession?
+    @State private var connecting = false
+    @State private var errorText: String?
+    @StateObject private var sftp = SFTPService()
+    @StateObject private var monitor = MonitorService()
+    @StateObject private var forwarding = ForwardingService()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $segment) {
+                Text(lm.t("detail.terminal")).tag(0)
+                Text(lm.t("detail.files")).tag(1)
+                Text(lm.t("detail.monitor")).tag(2)
+                Text(lm.t("detail.forward")).tag(3)
+            }
+            .pickerStyle(SegmentedPickerStyle())
+            .padding(10)
+
+            if let session, session.state == .connected || segment == 0 && session.connection != nil {
+                Group {
+                    if segment == 0 {
+                        TerminalScreen(session: session)
+                    } else if segment == 1 {
+                        SFTPView(service: sftp)
+                    } else if segment == 2 {
+                        MonitorView(service: monitor, connection: session.connection)
+                    } else {
+                        ForwardView(host: host, service: forwarding, connection: session.connection)
+                    }
+                }
+            } else {
+                connectPlaceholder
+            }
+        }
+        .navigationBarTitle(host.name.isEmpty ? host.hostname : host.name, displayMode: .inline)
+        .onAppear {
+            if let existing = sessions.sessions.first(where: { $0.host.id == host.id }) {
+                session = existing
+                attachServices(existing)
+            }
+        }
+        .onDisappear {
+            monitor.stop()
+        }
+        .alert(isPresented: Binding(get: { errorText != nil },
+                                     set: { if !$0 { errorText = nil } })) {
+            Alert(title: Text(lm.t("common.error")), message: Text(errorText ?? ""),
+                  dismissButton: .default(Text(lm.t("common.ok"))))
+        }
+    }
+
+    private var connectPlaceholder: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "terminal").font(.largeTitle).foregroundColor(.secondary)
+            Text("\(host.username.isEmpty ? "root" : host.username)@\(host.hostname):\(host.port)")
+                .foregroundColor(.secondary)
+            Button(action: connect) {
+                if connecting {
+                    ProgressView()
+                } else {
+                    Text(lm.t("hosts.connect"))
+                        .padding(.horizontal, 28).padding(.vertical, 10)
+                }
+            }
+            .buttonStyle(BorderedButtonStyle())
+            .disabled(connecting)
+            Spacer()
+        }
+        .padding(.top, 60)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func connect() {
+        connecting = true
+        Task {
+            do {
+                let newSession = try await sessions.openSession(host: host, state: state)
+                await MainActor.run {
+                    session = newSession
+                    connecting = false
+                    attachServices(newSession)
+                }
+            } catch {
+                await MainActor.run {
+                    connecting = false
+                    errorText = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func attachServices(_ session: TerminalSession) {
+        guard let connection = session.connection else { return }
+        Task { await sftp.attach(connection: connection) }
+        if host.monitorEnabled {
+            monitor.start(connection: connection, host: host, state: state)
+        }
+    }
+}
+
+struct ForwardView: View {
+    @EnvironmentObject var lm: LanguageManager
+    var host: HostProfile
+    @ObservedObject var service: ForwardingService
+    var connection: SSHConnection?
+
+    var body: some View {
+        List {
+            if host.forwards.isEmpty {
+                EmptyStateView(icon: "arrow.left.arrow.right",
+                               title: lm.t("forward.empty.title"),
+                               message: lm.t("forward.empty.message"))
+            }
+            ForEach(host.forwards) { rule in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(summary(rule)).font(.body)
+                        Text(rule.kind == "remote" ? lm.t("forward.remote.unsupported") : lm.t("forward.hint"))
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    if service.activeRuleIDs.contains(rule.id) {
+                        Button(lm.t("forward.stop")) {
+                            Task { await service.stop(rule: rule) }
+                        }
+                        .foregroundColor(.red)
+                    } else {
+                        Button(lm.t("forward.start")) {
+                            if let connection {
+                                Task { await service.start(rule: rule, connection: connection) }
+                            }
+                        }
+                        .disabled(connection == nil || rule.kind == "remote")
+                    }
+                }
+            }
+            if let error = service.errorText {
+                Text(error).font(.caption).foregroundColor(.red)
+            }
+        }
+        .listStyle(InsetGroupedListStyle())
+    }
+
+    private func summary(_ rule: ForwardRule) -> String {
+        switch rule.kind {
+        case "local": return "\(lm.t("forward.local")) \(rule.bindHost):\(rule.bindPort) → \(rule.targetHost):\(rule.targetPort)"
+        case "dynamic": return "\(lm.t("forward.dynamic")) \(rule.bindHost):\(rule.bindPort)"
+        case "remote": return "\(lm.t("forward.remote")) \(rule.bindPort) → \(rule.targetHost):\(rule.targetPort)"
+        default: return rule.kind
+        }
+    }
+}

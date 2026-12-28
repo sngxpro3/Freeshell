@@ -1,0 +1,38 @@
+/* Freeshell widget strings (English) */
+
+"widget.display_name" = "Freeshell Server Status";
+"widget.description" = "CPU, memory, disk, network and load for your favorite and recent hosts. Sampled by the main app; tap to open a host.";
+"widget.title" = "Server Status";
+
+"widget.online" = "Online";
+"widget.offline" = "Offline";
+"widget.unknown" = "—";
+
+"widget.cpu_short" = "CPU";
+"widget.memory_short" = "MEM";
+"widget.disk_short" = "DSK";
+
+"widget.load_value" = "Load %@";
+"widget.uptime_value" = "Up %@";
+"widget.uptime.days_hours" = "%dd %dh";
+"widget.uptime.hours_minutes" = "%dh %dm";
+"widget.uptime.minutes" = "%dm";
+
+"widget.updated_at" = "Updated %@";
+"widget.host_updated_at" = "Sampled %@";
+"widget.stale" = "Stale data";
+"widget.hosts_online" = "%d/%d online";
+"widget.more_hosts" = "+%d more";
+
+"widget.empty.no_snapshot_title" = "No monitoring data yet";
+"widget.empty.no_snapshot_message" = "Open the Freeshell app and sample a host to see its status here.";
+"widget.empty.no_hosts_title" = "No hosts yet";
+"widget.empty.no_hosts_message" = "Add and favorite hosts in the Freeshell app, then sample them to see status here.";
+
+"widget.accessory.metrics" = "CPU %@ · MEM %@ · DSK %@";
+"widget.accessory.inline" = "● %@ · CPU %@";
+"widget.accessory.inline_stale" = "● %@ · CPU %@ · stale";
+
+"widget.sample.host1" = "Sample Web Server";
+"widget.sample.host2" = "Sample Database";
+"widget.sample.host3" = "Sample Backup";

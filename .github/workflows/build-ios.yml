@@ -1,0 +1,114 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish Release v1.0.0 with IPA + SHA256"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "Freeshell/**"
+      - "FreeshellWidget/**"
+      - "Packages/**"
+      - "project.yml"
+      - ".github/workflows/build-ios.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build unsigned IPA (iOS 14+)
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26 series (iOS 14 deployment target support)
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          for candidate in /Applications/Xcode_26.6.app /Applications/Xcode_26.5.app /Applications/Xcode_26.app /Applications/Xcode.app; do
+            if [ -d "$candidate" ]; then
+              echo "Selecting $candidate"
+              sudo xcode-select -s "$candidate"
+              break
+            fi
+          done
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Resolve packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project Freeshell.xcodeproj \
+            -scheme Freeshell \
+            -derivedDataPath build
+
+      - name: Build (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Freeshell.xcodeproj \
+            -scheme Freeshell \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee build.log
+
+      - name: Package IPA
+        run: |
+          APP_PATH=$(find build/Build/Products -maxdepth 3 -name 'Freeshell.app' -type d | head -n 1)
+          echo "App: $APP_PATH"
+          test -n "$APP_PATH"
+          ls -la "$APP_PATH"
+          ls -la "$APP_PATH/PlugIns" || true
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist" || true
+          file "$APP_PATH/Freeshell"
+          mkdir -p Payload dist
+          cp -R "$APP_PATH" Payload/
+          zip -qry dist/Freeshell.ipa Payload
+          cd dist
+          shasum -a 256 Freeshell.ipa | tee Freeshell.ipa.sha256
+          ls -lh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Freeshell-ipa
+          path: |
+            dist/Freeshell.ipa
+            dist/Freeshell.ipa.sha256
+          if-no-files-found: error
+
+      - name: Publish Release v1.0.0
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v1.0.0 >/dev/null 2>&1; then
+            echo "Release v1.0.0 exists, uploading assets with --clobber"
+            gh release upload v1.0.0 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 --clobber
+          else
+            gh release create v1.0.0 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 \
+              --title "Freeshell v1.0.0" \
+              --notes "首版发布 / First release. 未签名 IPA，需自行签名安装（AltStore / SideStore / TrollStore / 开发者证书）。最低 iOS 14.0。Unsigned IPA — sign it yourself. Minimum iOS 14.0. 详见 README 功能表与已知限制 / See README for the feature table and known limits."
+          fi

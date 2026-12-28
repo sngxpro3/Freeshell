@@ -1,0 +1,374 @@
+import SwiftUI
+import FreeshellKit
+import Crypto
+import Citadel
+
+struct SnippetsView: View {
+    @EnvironmentObject var state: AppState
+    @EnvironmentObject var sessions: SessionManager
+    @EnvironmentObject var lm: LanguageManager
+    @State private var editing: Snippet?
+    @State private var showAdd = false
+    @State private var batchSnippet: Snippet?
+    @State private var batchResults: [(String, String)] = []
+    @State private var batchRunning = false
+
+    var body: some View {
+        NavigationView {
+            List {
+                ForEach(state.snippets) { snippet in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(snippet.name)
+                        Text(snippet.command).font(.caption).foregroundColor(.secondary).lineLimit(2)
+                        if !snippet.group.isEmpty {
+                            Text(snippet.group).font(.caption2).foregroundColor(.secondary)
+                        }
+                    }
+                    .contextMenu {
+                        Button(action: { editing = snippet }) {
+                            Label(lm.t("common.edit"), systemImage: "pencil")
+                        }
+                        Button(action: { batchSnippet = snippet; runBatch(snippet) }) {
+                            Label(lm.t("snippets.batch"), systemImage: "square.stack.3d.up")
+                        }
+                        Button(action: {
+                            state.snippets.removeAll { $0.id == snippet.id }
+                            state.save()
+                        }) { Label(lm.t("common.delete"), systemImage: "trash") }
+                    }
+                }
+                .onDelete { offsets in
+                    state.snippets.remove(atOffsets: offsets)
+                    state.save()
+                }
+            }
+            .listStyle(InsetGroupedListStyle())
+            .navigationBarTitle(lm.t("snippets.title"))
+            .navigationBarItems(trailing: Button(action: { showAdd = true }) {
+                Image(systemName: "plus")
+            })
+            .sheet(isPresented: $showAdd) {
+                SnippetEditView(snippet: nil) { showAdd = false }
+                    .environmentObject(state).environmentObject(lm)
+            }
+            .sheet(item: $editing) { snippet in
+                SnippetEditView(snippet: snippet) { editing = nil }
+                    .environmentObject(state).environmentObject(lm)
+            }
+            .sheet(item: $batchSnippet) { snippet in
+                NavigationView {
+                    List {
+                        if batchRunning {
+                            HStack { ProgressView(); Text(lm.t("snippets.batch.running")) }
+                        }
+                        ForEach(batchResults, id: \.0) { result in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(result.0).font(.headline)
+                                Text(result.1).font(.system(.caption, design: .monospaced))
+                            }
+                        }
+                    }
+                    .navigationBarTitle(snippet.name, displayMode: .inline)
+                    .navigationBarItems(trailing: Button(lm.t("common.close")) { batchSnippet = nil })
+                }
+            }
+        }
+        .navigationViewStyle(StackNavigationViewStyle())
+    }
+
+    private func runBatch(_ snippet: Snippet) {
+        batchResults = []
+        batchRunning = true
+        Task {
+            for host in state.hosts {
+                do {
+                    let connection = try await SSHConnector.connect(host: host, state: state)
+                    let output = try await connection.exec(snippet.command)
+                    await connection.close()
+                    await MainActor.run {
+                        batchResults.append((host.name.isEmpty ? host.hostname : host.name, output))
+                    }
+                } catch {
+                    await MainActor.run {
+                        batchResults.append((host.name.isEmpty ? host.hostname : host.name,
+                                             error.localizedDescription))
+                    }
+                }
+            }
+            await MainActor.run { batchRunning = false }
+        }
+    }
+}
+
+struct SnippetEditView: View {
+    @EnvironmentObject var state: AppState
+    @EnvironmentObject var lm: LanguageManager
+    var snippet: Snippet?
+    var onDone: () -> Void
+    @State private var name = ""
+    @State private var command = ""
+    @State private var group = ""
+
+    var body: some View {
+        NavigationView {
+            Form {
+                TextField(lm.t("snippets.name"), text: $name)
+                TextField(lm.t("snippets.group"), text: $group)
+                Section(header: Text(lm.t("snippets.command")),
+                        footer: Text(lm.t("snippets.command.footer"))) {
+                    TextEditor(text: $command).frame(minHeight: 120)
+                        .font(.system(.body, design: .monospaced))
+                }
+            }
+            .navigationBarTitle(snippet == nil ? lm.t("snippets.add") : lm.t("snippets.edit"),
+                                displayMode: .inline)
+            .navigationBarItems(
+                leading: Button(lm.t("common.cancel")) { onDone() },
+                trailing: Button(lm.t("common.save")) {
+                    let variables = DefaultSnippetEngine().variables(in: command)
+                    if let snippet, let idx = state.snippets.firstIndex(where: { $0.id == snippet.id }) {
+                        state.snippets[idx].name = name
+                        state.snippets[idx].command = command
+                        state.snippets[idx].group = group
+                        state.snippets[idx].variables = variables
+                    } else {
+                        state.snippets.append(Snippet(name: name, command: command,
+                                                      group: group, variables: variables))
+                    }
+                    state.save()
+                    onDone()
+                }.disabled(name.isEmpty || command.isEmpty))
+            .onAppear {
+                if let snippet {
+                    name = snippet.name
+                    command = snippet.command
+                    group = snippet.group
+                }
+            }
+        }
+    }
+}
+
+struct KeysView: View {
+    @EnvironmentObject var state: AppState
+    @EnvironmentObject var lm: LanguageManager
+    @State private var showGenerate = false
+    @State private var generateName = ""
+    @State private var showImport = false
+    @State private var importName = ""
+    @State private var importPEM = ""
+    @State private var importPassphrase = ""
+    @State private var alertText: String?
+    @State private var showIdentityAdd = false
+    @State private var identityName = ""
+    @State private var identityUsername = "root"
+    @State private var identityAuthKind = "password"
+    @State private var identityPassword = ""
+    @State private var identityKeyID: UUID?
+
+    var body: some View {
+        List {
+            Section(header: Text(lm.t("keys.title"))) {
+                ForEach(state.keys) { key in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Image(systemName: "key.fill").foregroundColor(.accentColor)
+                            Text(key.name)
+                            Spacer()
+                            Text(key.kind).font(.caption).foregroundColor(.secondary)
+                        }
+                        Text(key.fingerprint).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                        Text(key.publicKey).font(.caption2).foregroundColor(.secondary).lineLimit(2)
+                    }
+                    .contextMenu {
+                        Button(action: { UIPasteboard.general.string = key.publicKey }) {
+                            Label(lm.t("keys.copy.public"), systemImage: "doc.on.doc")
+                        }
+                        Button(action: { deleteKey(key) }) {
+                            Label(lm.t("common.delete"), systemImage: "trash")
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    for index in offsets { deleteKey(state.keys[index]) }
+                }
+                Button(action: { showGenerate = true }) {
+                    Label(lm.t("keys.generate"), systemImage: "plus.circle")
+                }
+                Button(action: { showImport = true }) {
+                    Label(lm.t("keys.import"), systemImage: "square.and.arrow.down")
+                }
+            }
+            Section(header: Text(lm.t("identities.title"))) {
+                ForEach(state.identities) { identity in
+                    HStack {
+                        Image(systemName: "person.crop.circle").foregroundColor(.accentColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(identity.name)
+                            Text("\(identity.username) · \(identity.authKind)")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                    .contextMenu {
+                        Button(action: { deleteIdentity(identity) }) {
+                            Label(lm.t("common.delete"), systemImage: "trash")
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    for index in offsets { deleteIdentity(state.identities[index]) }
+                }
+                Button(action: { showIdentityAdd = true }) {
+                    Label(lm.t("identities.add"), systemImage: "plus.circle")
+                }
+            }
+        }
+        .listStyle(InsetGroupedListStyle())
+        .sheet(isPresented: $showGenerate) {
+            NavigationView {
+                Form {
+                    TextField(lm.t("keys.name"), text: $generateName)
+                    Section(footer: Text(lm.t("keys.generate.footer"))) {
+                        Button(lm.t("keys.generate.do")) { generate() }
+                    }
+                }
+                .navigationBarTitle(lm.t("keys.generate"), displayMode: .inline)
+                .navigationBarItems(trailing: Button(lm.t("common.cancel")) { showGenerate = false })
+            }
+        }
+        .sheet(isPresented: $showImport) {
+            NavigationView {
+                Form {
+                    TextField(lm.t("keys.name"), text: $importName)
+                    SecureField(lm.t("keys.passphrase"), text: $importPassphrase)
+                    Section(header: Text(lm.t("keys.privatekey")),
+                            footer: Text(lm.t("keys.import.footer"))) {
+                        TextEditor(text: $importPEM).frame(minHeight: 160)
+                            .font(.system(.caption, design: .monospaced))
+                    }
+                    Section {
+                        Button(lm.t("keys.import.do")) { importKey() }
+                            .disabled(importPEM.isEmpty)
+                    }
+                }
+                .navigationBarTitle(lm.t("keys.import"), displayMode: .inline)
+                .navigationBarItems(trailing: Button(lm.t("common.cancel")) { showImport = false })
+            }
+        }
+        .sheet(isPresented: $showIdentityAdd) {
+            NavigationView {
+                Form {
+                    TextField(lm.t("identities.name"), text: $identityName)
+                    TextField(lm.t("host.username"), text: $identityUsername)
+                        .autocapitalization(.none).disableAutocorrection(true)
+                    Picker(lm.t("host.auth.kind"), selection: $identityAuthKind) {
+                        Text(lm.t("host.auth.password")).tag("password")
+                        Text(lm.t("host.auth.key")).tag("key")
+                    }
+                    if identityAuthKind == "password" {
+                        SecureField(lm.t("hosts.password"), text: $identityPassword)
+                    } else {
+                        Picker(lm.t("keys.title"), selection: $identityKeyID) {
+                            Text(lm.t("common.none")).tag(UUID?.none)
+                            ForEach(state.keys) { key in
+                                Text(key.name).tag(Optional(key.id))
+                            }
+                        }
+                    }
+                    Section {
+                        Button(lm.t("common.save")) { saveIdentity() }
+                            .disabled(identityName.isEmpty)
+                    }
+                }
+                .navigationBarTitle(lm.t("identities.add"), displayMode: .inline)
+                .navigationBarItems(trailing: Button(lm.t("common.cancel")) { showIdentityAdd = false })
+            }
+        }
+        .alert(isPresented: Binding(get: { alertText != nil },
+                                     set: { if !$0 { alertText = nil } })) {
+            Alert(title: Text(lm.t("common.error")), message: Text(alertText ?? ""),
+                  dismissButton: .default(Text(lm.t("common.ok"))))
+        }
+    }
+
+    private func generate() {
+        let name = generateName.isEmpty ? "Ed25519" : generateName
+        let generated = CredentialResolver.generateEd25519(comment: "freeshell")
+        let profile = KeyProfile(name: name, kind: "ed25519",
+                                 publicKey: generated.publicKeyLine,
+                                 fingerprint: generated.fingerprint, createdAt: Date())
+        KeychainStore.shared.set(generated.privateKeyPEM,
+                                 for: KeychainStore.privateKeyAccount(keyID: profile.id))
+        state.keys.append(profile)
+        state.save()
+        generateName = ""
+        showGenerate = false
+    }
+
+    private func importKey() {
+        let pem = importPEM.trimmingCharacters(in: .whitespacesAndNewlines)
+        let passphrase = importPassphrase.isEmpty ? nil : Data(importPassphrase.utf8)
+        // 依次尝试 Ed25519 / RSA（OpenSSH 格式）/ ECDSA PEM，确定类型并验证可解析
+        var kind: String?
+        var publicKey = ""
+        if let key = try? Curve25519.Signing.PrivateKey(sshEd25519: pem, decryptionKey: passphrase) {
+            kind = "ed25519"
+            var blob = Data()
+            func sshString(_ data: Data) {
+                var len = UInt32(data.count).bigEndian
+                withUnsafeBytes(of: &len) { blob.append(contentsOf: $0) }
+                blob.append(data)
+            }
+            sshString(Data("ssh-ed25519".utf8))
+            sshString(key.publicKey.rawRepresentation)
+            publicKey = "ssh-ed25519 \(blob.base64EncodedString())"
+        } else if (try? Insecure.RSA.PrivateKey(sshRsa: pem, decryptionKey: passphrase)) != nil {
+            kind = "rsa"
+        } else if (try? P256.Signing.PrivateKey(pemRepresentation: pem)) != nil {
+            kind = "ecdsa"
+        }
+        guard let kind else {
+            alertText = lm.t("keys.import.invalid")
+            return
+        }
+        let profile = KeyProfile(name: importName.isEmpty ? kind.uppercased() : importName,
+                                 kind: kind, publicKey: publicKey,
+                                 fingerprint: publicKey.isEmpty ? "" : CredentialResolver.fingerprint(ofPublicKeyLine: publicKey),
+                                 createdAt: Date())
+        KeychainStore.shared.set(pem, for: KeychainStore.privateKeyAccount(keyID: profile.id))
+        if !importPassphrase.isEmpty {
+            KeychainStore.shared.set(importPassphrase,
+                                     for: KeychainStore.keyPassphraseAccount(keyID: profile.id))
+        }
+        state.keys.append(profile)
+        state.save()
+        importName = ""; importPEM = ""; importPassphrase = ""
+        showImport = false
+    }
+
+    private func saveIdentity() {
+        let identity = IdentityProfile(name: identityName, username: identityUsername,
+                                       authKind: identityAuthKind, keyID: identityKeyID)
+        if identityAuthKind == "password", !identityPassword.isEmpty {
+            KeychainStore.shared.set(identityPassword,
+                                     for: KeychainStore.identityPasswordAccount(identityID: identity.id))
+        }
+        state.identities.append(identity)
+        state.save()
+        identityName = ""; identityPassword = ""
+        showIdentityAdd = false
+    }
+
+    private func deleteKey(_ key: KeyProfile) {
+        KeychainStore.shared.delete(KeychainStore.privateKeyAccount(keyID: key.id))
+        KeychainStore.shared.delete(KeychainStore.keyPassphraseAccount(keyID: key.id))
+        state.keys.removeAll { $0.id == key.id }
+        state.save()
+    }
+
+    private func deleteIdentity(_ identity: IdentityProfile) {
+        KeychainStore.shared.delete(KeychainStore.identityPasswordAccount(identityID: identity.id))
+        state.identities.removeAll { $0.id == identity.id }
+        state.save()
+    }
+}

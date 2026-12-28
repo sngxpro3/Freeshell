@@ -1,0 +1,38 @@
+/* Freeshell 小组件文案（简体中文） */
+
+"widget.display_name" = "Freeshell 服务器状态";
+"widget.description" = "查看收藏与最近主机的 CPU、内存、磁盘、网络与负载。数据由主 App 采样，点按打开对应主机。";
+"widget.title" = "服务器状态";
+
+"widget.online" = "在线";
+"widget.offline" = "离线";
+"widget.unknown" = "—";
+
+"widget.cpu_short" = "CPU";
+"widget.memory_short" = "内存";
+"widget.disk_short" = "磁盘";
+
+"widget.load_value" = "负载 %@";
+"widget.uptime_value" = "运行 %@";
+"widget.uptime.days_hours" = "%d天 %d小时";
+"widget.uptime.hours_minutes" = "%d小时 %d分";
+"widget.uptime.minutes" = "%d分钟";
+
+"widget.updated_at" = "更新于 %@";
+"widget.host_updated_at" = "采样于 %@";
+"widget.stale" = "数据已过期";
+"widget.hosts_online" = "%d/%d 在线";
+"widget.more_hosts" = "另有 %d 台";
+
+"widget.empty.no_snapshot_title" = "暂无监控数据";
+"widget.empty.no_snapshot_message" = "打开 Freeshell 主 App 并对主机采样后，这里会显示服务器状态。";
+"widget.empty.no_hosts_title" = "暂无主机";
+"widget.empty.no_hosts_message" = "在 Freeshell 主 App 中添加并收藏主机，采样后即可在此查看。";
+
+"widget.accessory.metrics" = "CPU %@ · 内存 %@ · 磁盘 %@";
+"widget.accessory.inline" = "● %@ · CPU %@";
+"widget.accessory.inline_stale" = "● %@ · CPU %@ · 数据已过期";
+
+"widget.sample.host1" = "示例 Web 服务器";
+"widget.sample.host2" = "示例数据库";
+"widget.sample.host3" = "示例备份机";

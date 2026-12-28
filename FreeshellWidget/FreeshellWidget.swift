@@ -1,0 +1,840 @@
+//
+//  FreeshellWidget.swift
+//  FreeshellWidget
+//
+//  Freeshell 桌面 / 锁屏小组件（信息面板风格）。
+//
+//  设计要点（参考 Scripting 信息面板的数据层与渲染分离思路）：
+//  - 数据层：主 App 采样后把 WidgetSnapshot 写入 App Group 容器
+//    （FreeshellKit.WidgetSnapshotStore），扩展只读快照，绝不在扩展里
+//    发起 SSH 连接。扩展的内存 / 时间预算不适合做网络采样，凭据也不
+//    应该进入扩展进程。
+//  - 渲染层：按 WidgetFamily 分尺寸渲染；所有尺寸都显示更新时间，
+//    快照超过 staleThreshold（30 分钟）时明确标注“数据已过期”，
+//    不把旧数据伪装成实时数据。
+//  - 刷新策略：Timeline 以 .after(约 15 分钟) 为量级。WidgetKit 有
+//    每日刷新预算，小组件不是实时监控；主 App 每次采样完成后应调用
+//    WidgetCenter.shared.reloadTimelines(ofKind:) 主动刷新本组件
+//    （kind 见 ServerStatusWidget.kind），那才是数据变新的主要路径。
+//  - 配置方式：首版用 StaticConfiguration，展示主 App 写入快照的
+//    收藏 / 最近主机（顺序由主 App 决定，扩展不重排）。
+//    iOS 14 的 IntentConfiguration 需要 .intentdefinition + 生成的
+//    Intent 类型，复杂度高且收益低；后续若要“每组件选一台主机”，
+//    可在 iOS 16+ 用 AppIntentConfiguration（App Intents）实现，
+//    或补 IntentDefinition 走 IntentConfiguration，届时只换
+//    configuration 构造与 Provider 的参数读取，渲染层不用动。
+//  - iOS 17 交互按钮：本版不实现，只做深链（widgetURL / Link）。
+//    原因：交互按钮（Button(intent:)）需要 AppIntent 在扩展内执行，
+//    而“刷新”意味着重新 SSH 采样，扩展进程拿不到主 App 的会话与
+//    凭据上下文，硬做只能重读旧快照，等于假刷新。后续若主 App
+//    提供后台采样入口，可加一个只触发 reloadTimelines 的
+//    AppIntent 并在 iOS 17 门控下放按钮。
+//  - 多语言：全部文案走 NSLocalizedString（zh-Hans / en，默认跟随
+//    系统）；代码里不硬编码中文字符串，注释除外。
+//    注意：主 App 内的手动语言切换（LanguageManager）不会自动作用
+//    于扩展进程，小组件始终跟随系统语言；若以后要同步，需把选择
+//    写进 App Group 共享 UserDefaults 并在此读取对应 .lproj。
+//  - 兼容：最低 iOS 14。锁屏 accessory 家族 iOS 16 门控，
+//    containerBackground iOS 17 门控；禁用 NavigationStack、
+//    foregroundStyle 等高版本 API（门控的除外）。
+//
+
+import WidgetKit
+import SwiftUI
+import FreeshellKit
+
+// MARK: - 本地化
+
+/// 统一取词入口。key 必须同时存在于 zh-Hans.lproj 与 en.lproj 的
+/// Localizable.strings 中。
+private func L(_ key: String) -> String {
+    NSLocalizedString(key, comment: "")
+}
+
+/// 带占位符的取词（格式串来自 Localizable.strings）。
+private func Lf(_ key: String, _ args: CVarArg...) -> String {
+    String(format: L(key), arguments: args)
+}
+
+// MARK: - 数据层（只读快照）
+
+/// 快照读取的唯一适配点。
+/// 契约：FreeshellKit.WidgetSnapshotStore 负责 App Group 容器读写
+/// （不可用时降级 Documents）。若 Kit 侧最终签名与此处不同，
+/// 只需改这一行，渲染层不受影响。
+private enum SnapshotLoader {
+    static func load() -> WidgetSnapshot? {
+        WidgetSnapshotStore().load()
+    }
+}
+
+/// Timeline 条目：一个时间点 + 当时读到的快照（可能为 nil）。
+struct FreeshellEntry: TimelineEntry {
+    let date: Date
+    let snapshot: WidgetSnapshot?
+    /// 是否为占位 / 预览用的示例数据（不代表真实采样）。
+    let isSample: Bool
+
+    init(date: Date, snapshot: WidgetSnapshot?, isSample: Bool = false) {
+        self.date = date
+        self.snapshot = snapshot
+        self.isSample = isSample
+    }
+
+    var hosts: [WidgetHostSnapshot] {
+        snapshot?.hosts ?? []
+    }
+
+    var firstHost: WidgetHostSnapshot? {
+        hosts.first
+    }
+
+    var onlineCount: Int {
+        hosts.filter { $0.online }.count
+    }
+
+    /// 快照是否已过期：无快照不算“过期”（走空状态），
+    /// 有快照但生成时间超过阈值才标注过期。
+    var isStale: Bool {
+        guard let generatedAt = snapshot?.generatedAt else { return false }
+        return date.timeIntervalSince(generatedAt) > FreeshellWidgetConstants.staleThreshold
+    }
+}
+
+private enum FreeshellWidgetConstants {
+    /// 超过 30 分钟未更新即标注过期。
+    static let staleThreshold: TimeInterval = 30 * 60
+    /// Timeline 刷新间隔量级：15 分钟（WidgetKit 预算内，且不假装实时）。
+    static let refreshInterval: TimeInterval = 15 * 60
+}
+
+struct FreeshellTimelineProvider: TimelineProvider {
+    typealias Entry = FreeshellEntry
+
+    /// 加载占位：用示例数据撑起版式（系统会打码处理）。
+    func placeholder(in context: Context) -> FreeshellEntry {
+        FreeshellEntry(date: Date(), snapshot: SampleData.snapshot, isSample: true)
+    }
+
+    /// 小组件画廊预览用示例数据；真实快照（哪怕为空）照实展示，
+    /// 让用户在添加前就知道当前有没有数据。
+    func getSnapshot(in context: Context, completion: @escaping (FreeshellEntry) -> Void) {
+        if context.isPreview {
+            completion(FreeshellEntry(date: Date(), snapshot: SampleData.snapshot, isSample: true))
+        } else {
+            completion(FreeshellEntry(date: Date(), snapshot: SnapshotLoader.load()))
+        }
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<FreeshellEntry>) -> Void) {
+        let now = Date()
+        let entry = FreeshellEntry(date: now, snapshot: SnapshotLoader.load())
+        // 只给一条当前条目 + .after 策略：到点后系统回调重新读快照。
+        // 不预生成未来条目——未来的指标值我们并不知道，编造等于假数据。
+        let nextRefresh = now.addingTimeInterval(FreeshellWidgetConstants.refreshInterval)
+        completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+    }
+}
+
+/// 预览 / 占位示例数据。主机名使用 example.com 保留域名，
+/// 不含任何真实地址。
+private enum SampleData {
+    static var snapshot: WidgetSnapshot {
+        let now = Date()
+        return WidgetSnapshot(
+            generatedAt: now.addingTimeInterval(-4 * 60),
+            hosts: [
+                WidgetHostSnapshot(
+                    id: UUID(uuidString: "00000000-0000-4000-8000-000000000001") ?? UUID(),
+                    name: L("widget.sample.host1"),
+                    hostname: "web.example.com",
+                    online: true,
+                    cpuPercent: 42,
+                    memoryPercent: 63,
+                    diskPercent: 71,
+                    load1: 1.24,
+                    uptimeSeconds: 12 * 24 * 3600 + 5 * 3600,
+                    netRxRate: 1_240_000,
+                    netTxRate: 386_000,
+                    updatedAt: now.addingTimeInterval(-4 * 60)
+                ),
+                WidgetHostSnapshot(
+                    id: UUID(uuidString: "00000000-0000-4000-8000-000000000002") ?? UUID(),
+                    name: L("widget.sample.host2"),
+                    hostname: "db.example.com",
+                    online: true,
+                    cpuPercent: 78,
+                    memoryPercent: 84,
+                    diskPercent: 55,
+                    load1: 3.08,
+                    uptimeSeconds: 3 * 24 * 3600 + 9 * 3600,
+                    netRxRate: 512_000,
+                    netTxRate: 2_100_000,
+                    updatedAt: now.addingTimeInterval(-6 * 60)
+                ),
+                WidgetHostSnapshot(
+                    id: UUID(uuidString: "00000000-0000-4000-8000-000000000003") ?? UUID(),
+                    name: L("widget.sample.host3"),
+                    hostname: "backup.example.com",
+                    online: false,
+                    cpuPercent: nil,
+                    memoryPercent: nil,
+                    diskPercent: nil,
+                    load1: nil,
+                    uptimeSeconds: nil,
+                    netRxRate: nil,
+                    netTxRate: nil,
+                    updatedAt: now.addingTimeInterval(-52 * 60)
+                )
+            ]
+        )
+    }
+}
+
+// MARK: - 格式化
+
+private enum Fmt {
+    /// 百分比：42% ；无数据为占位符。
+    static func percent(_ value: Double?) -> String {
+        guard let value = value else { return L("widget.unknown") }
+        return "\(Int(value.rounded()))%"
+    }
+
+    /// 速率（字节/秒）→ 人类可读，如 1.2 MB/s。
+    static func rate(_ bytesPerSecond: Double?) -> String {
+        guard let value = bytesPerSecond else { return L("widget.unknown") }
+        let units = ["B/s", "KB/s", "MB/s", "GB/s"]
+        var scaled = max(value, 0)
+        var unitIndex = 0
+        while scaled >= 1024, unitIndex < units.count - 1 {
+            scaled /= 1024
+            unitIndex += 1
+        }
+        if unitIndex == 0 {
+            return "\(Int(scaled.rounded())) \(units[unitIndex])"
+        }
+        return String(format: "%.1f %@", scaled, units[unitIndex])
+    }
+
+    /// 负载（1 分钟均值），保留两位小数。
+    static func load(_ value: Double?) -> String {
+        guard let value = value else { return L("widget.unknown") }
+        return String(format: "%.2f", value)
+    }
+
+    /// 运行时长：12天 5小时 / 9小时 20分 / 45分。
+    static func uptime(_ seconds: Double?) -> String {
+        guard let seconds = seconds, seconds >= 0 else { return L("widget.unknown") }
+        let totalMinutes = Int(seconds) / 60
+        let days = totalMinutes / (24 * 60)
+        let hours = (totalMinutes % (24 * 60)) / 60
+        let minutes = totalMinutes % 60
+        if days > 0 {
+            return Lf("widget.uptime.days_hours", days, hours)
+        }
+        if hours > 0 {
+            return Lf("widget.uptime.hours_minutes", hours, minutes)
+        }
+        return Lf("widget.uptime.minutes", minutes)
+    }
+
+    /// 相对时间（跟随系统语言与区域），如“4分钟前” / "4 min. ago"。
+    static func relativeTime(_ date: Date, now: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale.current
+        formatter.unitsStyle = .abbreviated
+        return formatter.localizedString(for: date, relativeTo: now)
+    }
+
+    /// 指标配色：正常绿、偏高橙、过高红；离线 / 无数据灰。
+    static func metricColor(_ value: Double?, warn: Double = 70, critical: Double = 90) -> Color {
+        guard let value = value else { return Color.secondary }
+        if value >= critical { return Color.red }
+        if value >= warn { return Color.orange }
+        return Color.green
+    }
+
+    /// 进度条填充比例，钳制在 0...1。
+    static func fraction(_ value: Double?) -> CGFloat {
+        guard let value = value else { return 0 }
+        return CGFloat(min(max(value, 0), 100) / 100)
+    }
+}
+
+/// 深链：点按打开主 App 对应主机。无主机时只打开主 App。
+private func deepLink(for host: WidgetHostSnapshot?) -> URL? {
+    if let host = host {
+        return URL(string: "freeshell://host/\(host.id.uuidString)")
+    }
+    return URL(string: "freeshell://")
+}
+
+// MARK: - 通用小部件视图
+
+/// 在线状态点：绿 = 在线，红 = 离线。
+private struct StatusDot: View {
+    let online: Bool
+    var size: CGFloat = 8
+
+    var body: some View {
+        Circle()
+            .fill(online ? Color.green : Color.red)
+            .frame(width: size, height: size)
+    }
+}
+
+/// 一行指标：标签 + 进度条 + 数值。
+private struct MetricBar: View {
+    let label: String
+    let value: Double?
+    var warn: Double = 70
+    var critical: Double = 90
+    var labelWidth: CGFloat = 30
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.secondary)
+                .frame(width: labelWidth, alignment: .leading)
+                .lineLimit(1)
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.secondary.opacity(0.22))
+                    Capsule()
+                        .fill(Fmt.metricColor(value, warn: warn, critical: critical))
+                        .frame(width: max(geometry.size.width * Fmt.fraction(value), value == nil ? 0 : 4))
+                }
+            }
+            .frame(height: 6)
+            Text(Fmt.percent(value))
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .frame(width: 36, alignment: .trailing)
+        }
+    }
+}
+
+/// 环形指标（锁屏圆形 / 大尺寸点缀用）。
+private struct MetricRing: View {
+    let value: Double?
+    var lineWidth: CGFloat = 7
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.secondary.opacity(0.25), lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: Fmt.fraction(value))
+                .stroke(
+                    Fmt.metricColor(value),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+        }
+    }
+}
+
+/// 更新时间 + 过期标注。所有尺寸共用，保证口径一致：
+/// 只要有快照就显示“更新于 X 前”，过期再加醒目标注。
+private struct UpdatedFooter: View {
+    let entry: FreeshellEntry
+    var compact: Bool = false
+
+    var body: some View {
+        if let generatedAt = entry.snapshot?.generatedAt {
+            HStack(spacing: 4) {
+                Text(Lf("widget.updated_at", Fmt.relativeTime(generatedAt, now: entry.date)))
+                    .font(.system(size: compact ? 9 : 10))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                if entry.isStale {
+                    Text(L("widget.stale"))
+                        .font(.system(size: compact ? 9 : 10, weight: .bold))
+                        .foregroundColor(.orange)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+}
+
+/// 无快照 / 无主机时的降级占位：明确说明需要打开主 App 采样，
+/// 而不是一片空白或假数据。
+private struct EmptyStateView: View {
+    let hasSnapshot: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                StatusDot(online: false)
+                Text(L("widget.title"))
+                    .font(.system(size: 13, weight: .bold))
+                    .lineLimit(1)
+            }
+            Text(L(hasSnapshot ? "widget.empty.no_hosts_title" : "widget.empty.no_snapshot_title"))
+                .font(.system(size: 12, weight: .semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            Text(L(hasSnapshot ? "widget.empty.no_hosts_message" : "widget.empty.no_snapshot_message"))
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// 面板背景：系统背景色渐变，深浅色模式自动适配。
+private struct PanelBackground: View {
+    var body: some View {
+        LinearGradient(
+            gradient: Gradient(colors: [
+                Color(UIColor.systemBackground),
+                Color(UIColor.secondarySystemBackground)
+            ]),
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+}
+
+extension View {
+    /// iOS 17+ 必须走 containerBackground，否则系统会给默认背景并
+    /// 可能裁切内容；低版本用普通 background。
+    /// 锁屏 accessory 家族保持透明，让系统 vibrant 材质生效。
+    @ViewBuilder
+    func widgetPanelBackground(isAccessory: Bool) -> some View {
+        if #available(iOS 17.0, *) {
+            if isAccessory {
+                self.containerBackground(Color.clear, for: .widget)
+            } else {
+                self.containerBackground(for: .widget) {
+                    PanelBackground()
+                }
+            }
+        } else {
+            if isAccessory {
+                self
+            } else {
+                self.background(PanelBackground())
+            }
+        }
+    }
+}
+
+/// 内容边距：iOS 17 系统已加默认边距，这里只补一点；
+/// iOS 14–16 没有默认边距，需要自己给足。
+private func panelPadding(isAccessory: Bool) -> CGFloat {
+    if isAccessory { return 2 }
+    if #available(iOS 17.0, *) { return 2 }
+    return 12
+}
+
+// MARK: - 小尺寸（单主机重点指标）
+
+private struct SmallView: View {
+    let entry: FreeshellEntry
+    let host: WidgetHostSnapshot
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                StatusDot(online: host.online)
+                Text(host.name)
+                    .font(.system(size: 14, weight: .bold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                Text(L(host.online ? "widget.online" : "widget.offline"))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(host.online ? .green : .red)
+            }
+            Text(host.hostname)
+                .font(.system(size: 10))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            VStack(spacing: 4) {
+                MetricBar(label: L("widget.cpu_short"), value: host.cpuPercent)
+                MetricBar(label: L("widget.memory_short"), value: host.memoryPercent)
+                MetricBar(label: L("widget.disk_short"), value: host.diskPercent, warn: 80, critical: 92)
+            }
+
+            HStack(spacing: 8) {
+                Text("↓ \(Fmt.rate(host.netRxRate))")
+                    .lineLimit(1)
+                Text("↑ \(Fmt.rate(host.netTxRate))")
+                    .lineLimit(1)
+            }
+            .font(.system(size: 10, design: .rounded))
+            .monospacedDigit()
+            .foregroundColor(.secondary)
+
+            HStack(spacing: 8) {
+                Text(Lf("widget.load_value", Fmt.load(host.load1)))
+                    .lineLimit(1)
+                Text(Lf("widget.uptime_value", Fmt.uptime(host.uptimeSeconds)))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .font(.system(size: 10))
+            .foregroundColor(.secondary)
+
+            Spacer(minLength: 0)
+            UpdatedFooter(entry: entry, compact: true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+// MARK: - 中 / 大尺寸（多主机列表）
+
+/// 列表行：主机名 + 状态 + 关键数值 + 三条进度条。
+/// detailed = true（大尺寸）时多一行网络 / 负载 / 运行时长。
+private struct HostRow: View {
+    let host: WidgetHostSnapshot
+    let now: Date
+    var detailed: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: detailed ? 4 : 3) {
+            HStack(spacing: 5) {
+                StatusDot(online: host.online, size: 7)
+                Text(host.name)
+                    .font(.system(size: detailed ? 13 : 12, weight: .bold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(host.hostname)
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                if host.online {
+                    Text("↓ \(Fmt.rate(host.netRxRate))  ↑ \(Fmt.rate(host.netTxRate))")
+                        .font(.system(size: 10, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text(L("widget.offline"))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.red)
+                }
+            }
+
+            HStack(spacing: 10) {
+                MetricBar(label: L("widget.cpu_short"), value: host.cpuPercent, labelWidth: 26)
+                MetricBar(label: L("widget.memory_short"), value: host.memoryPercent, labelWidth: 26)
+                MetricBar(label: L("widget.disk_short"), value: host.diskPercent, warn: 80, critical: 92, labelWidth: 26)
+            }
+
+            if detailed {
+                HStack(spacing: 10) {
+                    Text(Lf("widget.load_value", Fmt.load(host.load1)))
+                    Text(Lf("widget.uptime_value", Fmt.uptime(host.uptimeSeconds)))
+                    Spacer(minLength: 0)
+                    // 单台主机的采样时间可能比快照生成时间更旧，单独标注。
+                    Text(Lf("widget.host_updated_at", Fmt.relativeTime(host.updatedAt, now: now)))
+                        .truncationMode(.tail)
+                }
+                .font(.system(size: 10))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+            }
+        }
+        .opacity(host.online ? 1 : 0.55)
+    }
+}
+
+private struct HostListView: View {
+    let entry: FreeshellEntry
+    /// 中尺寸 3 台、大尺寸 5 台（详细行更高，塞更多会挤爆版式）。
+    let maxHosts: Int
+    var detailed: Bool = false
+
+    var body: some View {
+        let visibleHosts = Array(entry.hosts.prefix(maxHosts))
+        let hiddenCount = entry.hosts.count - visibleHosts.count
+
+        VStack(alignment: .leading, spacing: detailed ? 8 : 6) {
+            HStack(spacing: 6) {
+                Text(L("widget.title"))
+                    .font(.system(size: 13, weight: .bold))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(Lf("widget.hosts_online", entry.onlineCount, entry.hosts.count))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(entry.onlineCount == entry.hosts.count ? .green : .orange)
+                    .lineLimit(1)
+            }
+
+            ForEach(visibleHosts) { host in
+                // 中 / 大尺寸每行独立深链到对应主机；
+                // 整块 widgetURL 作为空白区域的兜底（指向第一台）。
+                if let url = deepLink(for: host) {
+                    Link(destination: url) {
+                        HostRow(host: host, now: entry.date, detailed: detailed)
+                    }
+                    .foregroundColor(.primary)
+                } else {
+                    HostRow(host: host, now: entry.date, detailed: detailed)
+                }
+                if host.id != visibleHosts.last?.id {
+                    Divider()
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 6) {
+                UpdatedFooter(entry: entry)
+                if hiddenCount > 0 {
+                    Text(Lf("widget.more_hosts", hiddenCount))
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+// MARK: - 锁屏 accessory（iOS 16+ 家族，渲染本身不依赖高版本 API）
+
+private struct AccessoryCircularView: View {
+    let entry: FreeshellEntry
+
+    var body: some View {
+        if let host = entry.firstHost {
+            ZStack {
+                MetricRing(value: host.online ? host.cpuPercent : nil, lineWidth: 6)
+                VStack(spacing: 0) {
+                    Text(host.online ? Fmt.percent(host.cpuPercent) : L("widget.unknown"))
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Text(L("widget.cpu_short"))
+                        .font(.system(size: 8, weight: .medium))
+                        .foregroundColor(.secondary)
+                }
+                .padding(4)
+            }
+        } else {
+            ZStack {
+                MetricRing(value: nil, lineWidth: 6)
+                Text(L("widget.unknown"))
+                    .font(.system(size: 13, weight: .bold))
+            }
+        }
+    }
+}
+
+private struct AccessoryRectangularView: View {
+    let entry: FreeshellEntry
+
+    var body: some View {
+        if let host = entry.firstHost {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    StatusDot(online: host.online, size: 7)
+                    Text(host.name)
+                        .font(.system(size: 13, weight: .bold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    Text(Lf("widget.hosts_online", entry.onlineCount, entry.hosts.count))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Text(Lf(
+                    "widget.accessory.metrics",
+                    Fmt.percent(host.cpuPercent),
+                    Fmt.percent(host.memoryPercent),
+                    Fmt.percent(host.diskPercent)
+                ))
+                .font(.system(size: 11, design: .rounded))
+                .monospacedDigit()
+                .lineLimit(1)
+                UpdatedFooter(entry: entry, compact: true)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("widget.title"))
+                    .font(.system(size: 13, weight: .bold))
+                    .lineLimit(1)
+                Text(L("widget.empty.no_snapshot_title"))
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+}
+
+private struct AccessoryInlineView: View {
+    let entry: FreeshellEntry
+
+    var body: some View {
+        if let host = entry.firstHost {
+            // 单行文本：状态点 + 主机名 + CPU；过期时追加标注。
+            if entry.isStale {
+                Text(Lf("widget.accessory.inline_stale", host.name, Fmt.percent(host.cpuPercent)))
+            } else {
+                Text(Lf("widget.accessory.inline", host.name, Fmt.percent(host.cpuPercent)))
+            }
+        } else {
+            Text(L("widget.title"))
+        }
+    }
+}
+
+// MARK: - 入口视图（按 family 分发）
+
+struct FreeshellWidgetEntryView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: FreeshellEntry
+
+    private var isAccessory: Bool {
+        if #available(iOS 16.0, *) {
+            return family == .accessoryCircular
+                || family == .accessoryRectangular
+                || family == .accessoryInline
+        }
+        return false
+    }
+
+    private var isInline: Bool {
+        if #available(iOS 16.0, *) {
+            return family == .accessoryInline
+        }
+        return false
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if isInline {
+            // accessoryInline 只接受文本型根视图，不能套 padding /
+            // frame / 背景，否则系统无法提取单行文本渲染。
+            AccessoryInlineView(entry: entry)
+                .widgetURL(deepLink(for: entry.firstHost))
+        } else {
+            content
+                .padding(panelPadding(isAccessory: isAccessory))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .widgetPanelBackground(isAccessory: isAccessory)
+                // 小尺寸 / 锁屏整块点按进对应主机；中 / 大尺寸行内 Link
+                // 优先，空白处落到这里（第一台主机）。
+                .widgetURL(deepLink(for: entry.firstHost))
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if #available(iOS 16.0, *) {
+            if family == .accessoryCircular {
+                AccessoryCircularView(entry: entry)
+            } else if family == .accessoryRectangular {
+                AccessoryRectangularView(entry: entry)
+            } else if family == .accessoryInline {
+                AccessoryInlineView(entry: entry)
+            } else {
+                systemContent
+            }
+        } else {
+            systemContent
+        }
+    }
+
+    @ViewBuilder
+    private var systemContent: some View {
+        if entry.hosts.isEmpty {
+            EmptyStateView(hasSnapshot: entry.snapshot != nil)
+        } else if family == .systemSmall {
+            // hosts 非空已由上一分支保证，firstHost 必有值；
+            // 仍用 if let 兜底，避免强制解包。
+            if let host = entry.firstHost {
+                SmallView(entry: entry, host: host)
+            } else {
+                EmptyStateView(hasSnapshot: entry.snapshot != nil)
+            }
+        } else if family == .systemLarge {
+            HostListView(entry: entry, maxHosts: 5, detailed: true)
+        } else {
+            // systemMedium 及其余未知尺寸按中尺寸渲染。
+            HostListView(entry: entry, maxHosts: 3, detailed: false)
+        }
+    }
+}
+
+// MARK: - Widget 定义
+
+struct ServerStatusWidget: Widget {
+    /// 主 App 采样后以此 kind 调用 reloadTimelines 主动刷新。
+    static let kind = "com.sngxpro3.freeshell.widget.server-status"
+
+    /// 锁屏 accessory 家族 iOS 16 才存在，条件构造；
+    /// iOS 14 / 15 只声明主屏幕三种尺寸。
+    private var supportedFamilies: [WidgetFamily] {
+        if #available(iOS 16.0, *) {
+            return [
+                .systemSmall,
+                .systemMedium,
+                .systemLarge,
+                .accessoryCircular,
+                .accessoryRectangular,
+                .accessoryInline
+            ]
+        }
+        return [.systemSmall, .systemMedium, .systemLarge]
+    }
+
+    var body: some WidgetConfiguration {
+        // StaticConfiguration：首版不做每组件配置，展示收藏 / 最近主机。
+        // 后续可加配置的路径见文件头注释。
+        StaticConfiguration(kind: ServerStatusWidget.kind, provider: FreeshellTimelineProvider()) { entry in
+            FreeshellWidgetEntryView(entry: entry)
+        }
+        .configurationDisplayName(Text(L("widget.display_name")))
+        .description(Text(L("widget.description")))
+        .supportedFamilies(supportedFamilies)
+    }
+}
+
+@main
+struct FreeshellWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        ServerStatusWidget()
+    }
+}
+
+// MARK: - 预览
+
+struct FreeshellWidget_Previews: PreviewProvider {
+    static var previews: some View {
+        let entry = FreeshellEntry(date: Date(), snapshot: SampleData.snapshot, isSample: true)
+        Group {
+            FreeshellWidgetEntryView(entry: entry)
+                .previewContext(WidgetPreviewContext(family: .systemSmall))
+                .previewDisplayName("systemSmall")
+            FreeshellWidgetEntryView(entry: entry)
+                .previewContext(WidgetPreviewContext(family: .systemMedium))
+                .previewDisplayName("systemMedium")
+            FreeshellWidgetEntryView(entry: entry)
+                .previewContext(WidgetPreviewContext(family: .systemLarge))
+                .previewDisplayName("systemLarge")
+            FreeshellWidgetEntryView(entry: FreeshellEntry(date: Date(), snapshot: nil))
+                .previewContext(WidgetPreviewContext(family: .systemMedium))
+                .previewDisplayName("empty")
+        }
+    }
+}

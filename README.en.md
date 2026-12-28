@@ -1,0 +1,203 @@
+<div align="center">
+
+[简体中文](README.md) | English
+
+<img src="docs/icon.png" width="128" alt="Freeshell icon">
+
+# Freeshell
+
+**A free, local-first iOS SSH client: hosts, terminal, SFTP, server monitor and widgets in one app**
+
+No account · No subscription · No tracking · Unlimited servers · iOS 14+
+
+![Version](https://img.shields.io/github/v/release/sngxpro3/Freeshell?style=for-the-badge)
+![Platform](https://img.shields.io/badge/Platform-iOS%2014.0%2B-blue?style=for-the-badge)
+![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
+![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
+
+**Current version v1.0.0 (1)** · Developer: 公众号少年歌行pro
+
+📣 Telegram channel [@sngxpost](https://t.me/sngxpost) — releases and updates
+
+</div>
+
+## 📖 Contents
+
+- [✨ Feature Table](#-feature-table)
+- [🖥️ Host Management](#️-host-management)
+- [🔑 Identities & Keys](#-identities--keys)
+- [⌨️ Terminal](#️-terminal)
+- [📁 SFTP Files](#-sftp-files)
+- [📊 Server Monitor](#-server-monitor)
+- [🔀 Forwarding & Proxy](#-forwarding--proxy)
+- [🧩 Widgets & Shortcuts](#-widgets--shortcuts)
+- [🔄 Backup & Sync](#-backup--sync)
+- [🛡️ Security & Privacy](#️-security--privacy)
+- [🌐 Languages](#-languages)
+- [🚀 Usage](#-usage)
+- [📦 Installation](#-installation)
+- [📝 Changelog](#-changelog)
+- [🙏 Acknowledgements](#-acknowledgements)
+- [⚠️ Disclaimer](#️-disclaimer)
+
+## ✨ Feature Table
+
+Status: ✅ Implemented · 🔶 Partial (with limits) · 🧩 Reserved (interface in place, no full feature in v1)
+
+| Area | Feature | Status |
+| --- | --- | --- |
+| Hosts | CRUD, groups, tags, favorites, recents, search, ping latency | ✅ |
+| Hosts | Import `~/.ssh/config` | ✅ |
+| Hosts | Per-host startup command / default directory / tmux session / theme | ✅ |
+| Auth | Password, Ed25519 / RSA / ECDSA keys, reusable identities | ✅ |
+| Auth | Generate Ed25519 in app, import OpenSSH/PEM private keys (with passphrase) | 🔶 ECDSA OpenSSH format and RSA PEM not supported yet, see below |
+| Auth | Keyboard-interactive 2FA | 🧩 Not implemented in Citadel 0.9.2; interface reserved |
+| Auth | Host fingerprint TOFU with strong change warning | ✅ |
+| Terminal | SwiftTerm engine, xterm-256color / truecolor, link detection, copy/paste | ✅ |
+| Terminal | Keyboard bar: Esc/Ctrl/Alt/Tab/arrows/Home/End/PgUp/PgDn | ✅ |
+| Terminal | Multi-session, font size, 5 themes, keep awake, CJK IME | ✅ |
+| Terminal | Auto-reconnect with backoff, keepalive, auto tmux attach | ✅ |
+| Terminal | Mosh | 🧩 Transport interface reserved only, no fake UI |
+| SFTP | Browse, upload/download (Files/iCloud), mkdir/rename/delete, chmod | ✅ |
+| SFTP | Text editing, log/text preview, transfer queue with progress | ✅ |
+| SFTP | Resume interrupted transfers | 🧩 Reserved |
+| Monitor | CPU total/per-core, memory/Swap, disk, network rate, load, uptime | ✅ |
+| Monitor | Processes, Docker start/stop/restart, systemd services, listening ports | ✅ |
+| Forwarding | Local forwarding, dynamic SOCKS5 forwarding | ✅ |
+| Forwarding | Remote forwarding, agent forwarding | 🧩 Not exposed by Citadel 0.9.2; reserved |
+| Network | Jump-host chains, SOCKS5 / HTTP proxy | ✅ |
+| Productivity | Snippets with variables, multi-host batch execution | ✅ |
+| Productivity | Shortcuts / App Intents (iOS 16+), `freeshell://` deep links | ✅ |
+| Widgets | Small/medium/large info panels, lock-screen widgets (iOS 16+) | ✅ |
+| Sync | Encrypted export/import (AES-GCM + PBKDF2) | ✅ |
+| Sync | WebDAV / iCloud encrypted sync | ✅ |
+| Security | App lock Face ID / PIN, background privacy cover, clipboard auto-clear | ✅ |
+| Language | Simplified Chinese + English, follows system, switchable in Settings | ✅ |
+
+## 🖥️ Host Management
+
+- Unlimited hosts; groups, tags, favorites, recents, search and sorting, per-host or all-host ping (TCP connect timing).
+- Import `~/.ssh/config` in one tap (Host / HostName / Port / User / IdentityFile / ProxyJump; duplicates skipped).
+- Per-host startup command, default directory, tmux session name, terminal theme and monitor toggle.
+- Adapts to every iPhone size and Duo foldable forms: portrait/landscape, safe areas, Dynamic Type, terminal resize on fold/unfold.
+
+## 🔑 Identities & Keys
+
+- Three auth methods: password, key, and reusable Identity (username + password/key shared across hosts).
+- Generate an Ed25519 key pair in the app; copy the public key into `~/.ssh/authorized_keys` for passwordless login.
+- Import private keys: OpenSSH-format Ed25519 / RSA (with passphrase, bcrypt KDF + AES-CTR decryption) and PEM ECDSA P-256. ECDSA in OpenSSH format and RSA in PEM are limited by Citadel 0.9.2 and fail with a clear error, never silently.
+- Keyboard-interactive 2FA: Citadel 0.9.2 does not implement keyboard-interactive, so keyboard-interactive-only servers cannot log in yet; the interface is reserved.
+- Credentials live only in the iOS Keychain (this device, after first unlock); config files hold metadata only. Optional Face ID app lock on top.
+- Host fingerprint TOFU: first connection asks you to verify the fingerprint; later connections check it, and a changed fingerprint triggers a strong warning that requires manual confirmation. Never silently accepted.
+
+## ⌨️ Terminal
+
+- SwiftTerm 1.21.0 engine: xterm-256color, truecolor, scrollback, tappable links, OSC52 copy.
+- Built-in keyboard bar: Esc, sticky Ctrl/Alt, Tab, arrows, Home/End, PgUp/PgDn, C-c/C-d/C-z/C-l, common symbols, paste.
+- Multiple simultaneous sessions with a session switcher; swipe to close.
+- Adjustable font size, 5 themes (Midnight / Dracula / Solarized / Paper / Matrix), keep-screen-awake.
+- Auto-reconnect with exponential backoff (up to 8 attempts), 30-second keepalive, network-change awareness; with a tmux session configured, reconnecting re-attaches to your original session.
+- iOS limitation: the system suspends the app in the background, so SSH cannot stay connected indefinitely — this is a platform limit. tmux + auto-reconnect is the standard answer. Mosh has only a reserved Transport interface; v1 does not claim support.
+
+## 📁 SFTP Files
+
+- Browse, navigate, refresh; upload from Files / iCloud, download via the system share sheet.
+- New folder, rename, delete (recursive for directories), chmod.
+- Preview and edit text/log files in place; chunked transfers with progress and queue state.
+- Resume is not implemented yet (interface reserved); transfer large files on a stable network.
+
+## 📊 Server Monitor
+
+A FinalShell-style server status panel on your phone:
+
+- CPU total and per-core, memory / Swap, disk, network up/down rates, load, uptime, process count.
+- Process list (sorted by CPU), Docker container status with start/stop/restart, systemd service status and actions, listening ports.
+- How it works: periodic sampling over an SSH exec channel running a read-only script that reads `/proc` and friends — **zero install on the server**, no agent. Linux first; non-Linux or missing commands degrade gracefully (those sections simply hide).
+- Sampling interval adjustable in Settings (1–10 s); every sample also updates the widget snapshot.
+
+## 🔀 Forwarding & Proxy
+
+- Local forwarding (-L) and dynamic SOCKS5 forwarding (-D): rules are defined per host and toggled from the host detail page while connected.
+- Jump-host chains: each host can jump through another, multi-level, with loop detection.
+- Proxy: SOCKS5 (with username/password) and HTTP CONNECT (with Basic auth); proxy passwords stay in the Keychain.
+- Remote forwarding (-R) and agent forwarding: Citadel 0.9.2 does not expose the tcpip-forward or auth-agent channels, so v1 labels them unsupported with the rule model and interface reserved. The UI never pretends they work.
+
+## 🧩 Widgets & Shortcuts
+
+- Home-screen widgets as information panels (in the spirit of Scripting data panels): small/medium/large showing hostname, online status, CPU / memory / disk gauges, network rates, load, uptime and update time; medium/large can show several hosts.
+- Lock-screen widgets (iOS 16+): circular / rectangular / inline. Tapping a widget deep-links via `freeshell://host/<id>` to that host.
+- Widgets never open SSH: the main app samples and writes a snapshot to the App Group container; the extension only reads it. Snapshots older than 30 minutes are labeled stale instead of pretending to be live. If your signing tool strips the App Group entitlement, widgets show a degraded placeholder; keep the App Group when re-signing to restore them.
+- Shortcuts / App Intents (iOS 16+): "Open Freeshell" and "Server Status", with bilingual titles.
+- Interactive widget buttons (iOS 17+) are intentionally not faked in v1 — deep links only; see source comments for why.
+
+## 🔄 Backup & Sync
+
+- Encrypted export/import: full config (optionally including passwords and private keys) encrypted with AES-GCM, key derived from your password via PBKDF2; import by merge or full overwrite.
+- WebDAV sync: the encrypted package goes to your own WebDAV; the server only ever sees ciphertext.
+- iCloud sync: encrypted package via iCloud key-value storage (size-limited; oversized configs prompt you to use WebDAV).
+- AltStore source export from Settings.
+- No account system and no official server: sync uses your own storage.
+
+## 🛡️ Security & Privacy
+
+- No account, no subscription, no analytics SDK, no tracking; the privacy manifest declares zero data collection.
+- Passwords, private keys, passphrases, proxy passwords and the PIN hash live only in the Keychain; logs never contain credentials.
+- App lock (Face ID / Touch ID / PIN), background privacy cover, clipboard auto-clear (optional 30/60/300 s).
+- Export passwords must be at least 8 characters; treat an export that includes credentials like a private key file.
+
+## 🌐 Languages
+
+- Bilingual from day one: Simplified Chinese (zh-Hans) + English across all UI copy, error messages, widgets, shortcut titles and permission descriptions. Terminal output itself is not translated.
+- Follows the system language by default; switch manually in Settings → Language, effective immediately.
+- iOS 14-compatible implementation: `zh-Hans.lproj` / `en.lproj` Localizable.strings with custom bundle lookup, no high-version-only localization APIs.
+
+## 🚀 Usage
+
+1. Tap + to add a host: name, address, port, username, password or key auth.
+2. Verify the host fingerprint on first connection and tap "Trust & Connect".
+3. Tap a host row to open the terminal; long-press to edit, favorite, ping, duplicate or delete.
+4. Host detail has Terminal / Files / Monitor / Forward tabs; the Sessions tab manages simultaneous connections.
+5. Manage snippets with `{{variable}}` placeholders and multi-host batch execution.
+6. In Settings: generate/import keys, enable app lock, switch language, encrypted backup and sync.
+
+## 📦 Installation
+
+- Requires **iOS 14.0 or later** (iPhone / iPad). Basis for the minimum: Citadel 0.9.2 and SwiftTerm 1.21.0 both declare iOS 14, and GitHub Actions builds the iOS 14 target with an Xcode 26-series toolchain. Note that Xcode 27 drops deployment targets below iOS 15, so the minimum will eventually have to rise to 15.
+- Releases provide an **unsigned IPA** (`Freeshell.ipa` plus a SHA256 file) that you sign yourself: AltStore / SideStore / TrollStore (depending on OS version) / developer certificate. Free Apple ID signing expires after 7 days; a paid developer certificate lasts a year.
+- When signing, keep the App Group (`group.com.sngxpro3.freeshell`) and keychain access group if possible, otherwise widget snapshots and some credential sharing degrade (the app itself keeps working).
+- Or build from source: `brew install xcodegen && xcodegen generate`, then open `Freeshell.xcodeproj` in Xcode, or follow the CI flow in `.github/workflows/build-ios.yml`.
+
+### Device Test Checklist
+
+- [ ] Sign and install; icon and launch screen look right
+- [ ] Add a host; password login works; first-connection fingerprint prompt appears
+- [ ] Generate an Ed25519 key; paste the public key on the server; key login works
+- [ ] vim / htop / tmux render and respond; keyboard-bar Ctrl/arrows work; CJK IME composition works
+- [ ] SFTP browse, upload, download, text edit and chmod work
+- [ ] Monitor panel refreshes; Docker/systemd actions work
+- [ ] Add the widget; it shows the latest sampled host; tapping deep-links to that host
+- [ ] Background/foreground, network drop and reconnect, tmux auto-attach work
+- [ ] Switch Chinese/English in Settings; UI updates immediately
+- [ ] Encrypted export, delete a host, import and verify it is restored
+
+## 📝 Changelog
+
+### v1.0.0 (1) — 2026-12-28
+
+- First release: host management, identities & keys, terminal, multi-session, auto-reconnect, SFTP, server monitor, local/dynamic forwarding, jump hosts, SOCKS5/HTTP proxy, snippets with batch execution, widget info panels, shortcuts, encrypted backup, WebDAV/iCloud sync, app lock, Chinese/English bilingual UI.
+- Minimum iOS 14.0; unsigned IPA, sign it yourself.
+
+## 🙏 Acknowledgements
+
+- [Citadel](https://github.com/orlandos-nl/Citadel) 0.9.2 — Swift SSH client (MIT), including OpenBSD Blowfish/bcrypt components (BSD/ISC).
+- [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) 1.21.0 — terminal emulation engine (MIT).
+- [SwiftNIO](https://github.com/apple/swift-nio) / [swift-nio-ssh](https://github.com/Joannis/swift-nio-ssh), [swift-crypto](https://github.com/apple/swift-crypto), [swift-log](https://github.com/apple/swift-log) (Apache-2.0); [BigInt](https://github.com/attaswift/BigInt), ColorizeSwift (MIT). Full attributions in [NOTICE](NOTICE).
+- Architecture references (no code copied): Pockterm (Apache-2.0), term.it (MIT), ShinobiTerm (MIT).
+- Feature comparison against FinalShell and Termius in [docs/comparison.md](docs/comparison.md); architecture and interfaces in [docs/architecture.md](docs/architecture.md).
+
+## ⚠️ Disclaimer
+
+- Freeshell is a personal open-source project provided "as is" under the Apache-2.0 license, without warranty of any kind.
+- Only connect to servers you are authorized to access; you bear responsibility for any data loss, account bans or other consequences of using this software.
+- Credential safety depends on your device and signing method: a lost device, a jailbroken environment, or a re-signed package from an unknown source can leak credentials. Get the IPA from this repository's Releases and verify the SHA256.
+- FinalShell, Termius and other names are used only for feature comparison; trademarks belong to their respective owners and imply no affiliation.
