@@ -61,7 +61,7 @@ Packages/FreeshellKit (无第三方依赖, iOS 14 / macOS 11)
 | 键盘交互 2FA | 🧩 预留 | Citadel 0.9.2 / swift-nio-ssh 0.3.2 未实现 keyboard-interactive |
 | 远程转发 (-R) | 🧩 预留 | Citadel 未暴露 tcpip-forward 全局请求；规则模型已含 remote 类型，界面明确禁用 |
 | Agent 转发 | 🧩 预留 | swift-nio-ssh 0.3.2 无 auth-agent 通道类型 |
-| SFTP 断点续传 | 🧩 预留 | 首版分块传输带进度，无 resume |
+| SFTP 断点续传 | ✅ 已实现 | 下载按本地字节、上传按远端大小续传，队列可暂停/恢复/取消 |
 | ECDSA OpenSSH 私钥导入 | 🔶 部分 | PEM P-256 可用；OpenSSH 格式解析缺失 |
 | RSA PEM 私钥导入 | 🔶 部分 | OpenSSH 格式可用；PEM 直导未实现 |
 | 交互小组件按钮 | 🧩 预留 | iOS 17+；扩展内假刷新无意义，等主 App 后台采样入口 |

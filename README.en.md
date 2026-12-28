@@ -15,7 +15,7 @@ No account · No subscription · No tracking · Unlimited servers · iOS 14+
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**Current version v1.0.2 (3)** · Developer: 公众号少年歌行pro
+**Current version v1.0.3 (4)** · Developer: 公众号少年歌行pro
 
 📣 Telegram channel [@sngxpost](https://t.me/sngxpost) — releases and updates
 
@@ -46,11 +46,11 @@ Status: ✅ Implemented · 🔶 Partial (with limits) · 🧩 Reserved (interfac
 
 | Area | Feature | Status |
 | --- | --- | --- |
-| Hosts | CRUD, groups, tags, favorites, recents, search, ping latency | ✅ |
+| Hosts | CRUD, groups, tags, favorites, recents-first, search, ping latency, last latency/connected time, swipe actions (iOS 15+) | ✅ |
 | Hosts | Import `~/.ssh/config` | ✅ |
 | Hosts | Per-host startup command / default directory / tmux session / theme | ✅ |
 | Auth | Password, Ed25519 / RSA / ECDSA keys, reusable identities | ✅ |
-| Auth | Generate Ed25519 in app, import OpenSSH/PEM private keys (with passphrase) | 🔶 ECDSA OpenSSH format and RSA PEM not supported yet, see below |
+| Auth | Generate Ed25519 in app, import OpenSSH/PEM private keys (with passphrase), RSA/ECDSA public-key extraction & fingerprints | 🔶 ECDSA OpenSSH and RSA PEM import and show public key/fingerprint, but Citadel 0.9.2 cannot authenticate with them; connecting fails with a clear error |
 | Auth | One-tap public key deployment (idempotent authorized_keys append + key-login verification) | ✅ |
 | Auth | Keyboard-interactive 2FA | 🧩 Structurally unsupported in Citadel 0.9.2 / swift-nio-ssh 0.3.2; clearly labeled disabled in UI |
 | Auth | Host fingerprint TOFU with strong change warning | ✅ |
@@ -58,38 +58,48 @@ Status: ✅ Implemented · 🔶 Partial (with limits) · 🧩 Reserved (interfac
 | Terminal | Login message (MOTD) collapses to one tappable line (can be turned off) | ✅ |
 | Terminal | Two-row keyboard bar: core keys fully visible & reorderable, symbol row, sticky Ctrl/Alt highlight, long-press arrow repeat, dismiss keyboard | ✅ |
 | Terminal | Pinch + slider font size (remembered per host), side padding, scrollback find, copy line, monitor/SFTP shortcuts | ✅ |
-| Terminal | Multi-session, font size, 5 themes, keep awake, CJK IME | ✅ |
+| Terminal | Multi-session, font size, 5 built-in themes + imported color schemes, keep awake, CJK IME | ✅ Follow-global or per-host priority; open sessions update immediately |
 | Terminal | Latency display, reconnect countdown with cancel, network-switch recovery, disconnect notifications, auto tmux attach | ✅ |
 | Terminal | Live Activity session status (iOS 16.1+, silent degradation when signing does not support it) | ✅ |
+| Terminal | Input latency: unified send entry, ordered direct send, ring buffer, press-down accessory keys, latency breakdown, experimental predictive echo (off by default) | ✅ Symbol row stays touch-up to keep horizontal scrolling |
+| Terminal | Command-completion notifications (BEL; optional OSC 133 shell integration confirmed in-app before writing to the server), OSC 7 directory ↔ SFTP | ✅ |
+| Terminal | Split dual sessions, ⌘T/⌘W/⌘number, multi-session broadcast with red warning, scrollback save/share | ✅ |
+| Terminal | Font import, iTerm color import, cursor shape/blink | ✅ |
 | Terminal | Mosh | 🧩 Transport interface reserved only, no fake UI |
 | SFTP | Browse, upload/download (Files/iCloud), mkdir/rename/delete, chmod | ✅ |
 | SFTP | Text editing, log/text preview, transfer queue with progress | ✅ |
-| SFTP | Resume interrupted transfers | 🧩 Reserved |
+| SFTP | Resume interrupted transfers, queue pause/resume/cancel, overwrite policies (resume/overwrite/skip/rename) | ✅ |
+| SFTP | Directory favorites, batch download/upload, image/PDF QuickLook preview, edit-conflict detection | ✅ |
 | Monitor | CPU total/per-core, memory/Swap, disk, network rate, load, uptime | ✅ |
-| Monitor | Processes, Docker start/stop/restart, systemd services, listening ports | ✅ |
+| Monitor | Processes, Docker start/stop/restart, systemd services, listening ports | ✅ Stop/restart require danger confirmation |
+| Monitor | CPU/memory/disk trend curves, CPU/disk threshold alerts, power-saving sampling | ✅ |
 | Forwarding | Local forwarding, dynamic SOCKS5 forwarding | ✅ |
 | Forwarding | Remote forwarding, agent forwarding | 🧩 Not exposed by Citadel 0.9.2; reserved |
 | Network | Jump-host chains, SOCKS5 / HTTP proxy | ✅ |
 | Productivity | 13 preset snippets (auto-seeded for existing users) + custom snippets with variables, multi-host batch execution | ✅ |
-| Productivity | Shortcuts / App Intents (iOS 16+), `freeshell://` deep links | ✅ |
-| Widgets | Small/medium/large info panels, lock-screen widgets (iOS 16+) | ✅ |
+| Productivity | Shortcuts / App Intents (iOS 16+, connect/run command on a chosen host), `freeshell://` deep links | ✅ |
+| Productivity | Batch snippets with variables, preview and dangerous-command confirmation | ✅ |
+| Productivity | Sanitized host QR sharing/scan import, sanitized diagnostics export | ✅ QR contains no password/private key |
+| Widgets | Small/medium/large info panels, lock-screen widgets (iOS 16+), Control Center one-tap connect (iOS 18+), language follows the app choice | ✅ |
 | Sync | Encrypted export/import (AES-GCM + PBKDF2) | ✅ |
-| Sync | WebDAV / iCloud encrypted sync | ✅ |
+| Sync | WebDAV / iCloud encrypted sync, per-host conflict resolution, config version history | ✅ |
 | Security | App lock Face ID / PIN, background privacy cover, clipboard auto-clear | ✅ |
+| Security | Signing-expiry reminder, in-app update check (manual by default) | ✅ |
 | Language | Simplified Chinese + English, follows system, switchable in Settings | ✅ |
 
 ## 🖥️ Host Management
 
 - Unlimited hosts; groups, tags, favorites, recents, search and sorting, per-host or all-host ping (TCP connect timing).
 - Import `~/.ssh/config` in one tap (Host / HostName / Port / User / IdentityFile / ProxyJump; duplicates skipped).
-- Per-host startup command, default directory, tmux session name, terminal theme and monitor toggle.
+- Per-host startup command, default directory, tmux session name, terminal theme and monitor toggle. Themes can follow the global theme or be set per host (per-host wins); switching applies to open sessions immediately, and hosts forced to Midnight by older versions migrate to follow-global on upgrade.
+- The host list sorts recently connected hosts first and shows last-connected time and last latency; opening the list auto-pings (not in power-saving mode). Swipe actions on iOS 15+ (connect/favorite/edit/ping/delete with confirmation); long-press menu on iOS 14.
 - Adapts to every iPhone size and Duo foldable forms: portrait/landscape, safe areas, Dynamic Type, terminal resize on fold/unfold.
 
 ## 🔑 Identities & Keys
 
 - Three auth methods: password, key, and reusable Identity (username + password/key shared across hosts).
 - Generate an Ed25519 key pair in the app; copy the public key into `~/.ssh/authorized_keys` for passwordless login.
-- Import private keys: OpenSSH-format Ed25519 / RSA (with passphrase, bcrypt KDF + AES-CTR decryption) and PEM ECDSA P-256. ECDSA in OpenSSH format and RSA in PEM are limited by Citadel 0.9.2 and fail with a clear error, never silently.
+- Import private keys: OpenSSH-format Ed25519 / RSA (with passphrase, bcrypt KDF + AES-CTR decryption) and PEM ECDSA P-256. ECDSA in OpenSSH format and RSA in PEM can be imported with public key and fingerprint extracted (without decrypting the private key), but Citadel 0.9.2 cannot authenticate with them, so connecting fails with a clear error, never silently.
 - One-tap public key deployment: from the host context menu, host detail, or terminal menu — generate or pick an Ed25519 key, log in with your password, idempotently append the public key to `~/.ssh/authorized_keys` (no duplicates, 700/600 permissions), verify key login, optionally switch the host to key auth. It only guides; it never modifies sshd, and afterwards suggests considering disabling password login.
 - Keyboard-interactive 2FA: source-level verification shows Citadel 0.9.2 and its swift-nio-ssh 0.3.2 dependency have no keyboard-interactive support in auth methods, message types, or the state machine, and a custom delegate cannot work around it; the host editor labels it "Not Supported". 2FA-only servers cannot log in yet; key/password servers are unaffected. Real support needs a forked SSH library patch, tracked for later evaluation.
 - Credentials live only in the iOS Keychain (this device, after first unlock); config files hold metadata only. Optional Face ID app lock on top.
@@ -102,7 +112,10 @@ Status: ✅ Implemented · 🔶 Partial (with limits) · 🧩 Reserved (interfac
 - Two-row keyboard bar: the core row (Esc/Ctrl/Alt/Tab/arrows/Home/End) is flexibly sized so every key is fully visible, and its order can be drag-customized in Settings; the symbol row scrolls horizontally with a fade hint and holds PgUp/PgDn, `| ~ / - _ : ;` and more symbols, C-c/C-d/C-z/C-l, and paste. Sticky Ctrl/Alt highlight and also apply to the next soft-keyboard character; arrows repeat on long-press; the bar includes a dismiss-keyboard key and spacing above it so the input line does not stick to the bar.
 - Font size by pinch or slider, remembered per host; adjustable terminal side padding. Terminal menu shortcuts: find in scrollback (prev/next + count), copy line, snippets, monitor, SFTP, deploy public key; long-press to select word/line, tap links to open.
 - Multiple simultaneous sessions with a session switcher; swipe to close.
-- Adjustable font size, 5 themes (Midnight / Dracula / Solarized / Paper / Matrix), keep-screen-awake.
+- Adjustable font size; 5 built-in themes (Midnight / Dracula / Solarized / Paper / Matrix, each with a full ANSI 16-color palette) plus importable .itermcolors / JSON color schemes. Two-level resolution (per-host wins, empty = follow global); switching updates open sessions' background/foreground/ANSI/cursor colors immediately. Custom font import (.ttf/.otf), cursor shape (block/bar/underline) and blink, keep-screen-awake.
+- Input latency: keyboard bar, snippets and paste all go through the terminal send entry so they land in SwiftTerm's immediate-display window; input is sent over a single ordered channel (no per-key Task); output uses a 512 KiB ring buffer; core accessory keys trigger on press-down (the symbol row stays touch-up for horizontal scrolling); monitor sampling is tiered, paused in the background, and widget reloads are throttled; an optional latency HUD separates local write / echo / RTT; experimental predictive echo is off by default, hard-disabled at password prompts and in full-screen apps (alternate screen), and rolls back on mismatch.
+- Command-completion notifications: terminal bell (BEL) alerts in the background; optional shell integration (OSC 133 command markers + OSC 7 directory reporting) appends idempotent hooks to ~/.bashrc/~/.zshrc only after in-app confirmation. The OSC 7 current directory is carried into SFTP automatically.
+- Split dual sessions (side-by-side when wide, stacked when compact, Duo-aware) with ⌘T new same-host session / ⌘W close / ⌘1–9 switch on external keyboards; multi-session broadcast input shows a red banner with the target count; scrollback can be saved/shared as text.
 - The status bar shows connected latency (ms); disconnects show the reason with an auto-reconnect countdown (exponential backoff, up to 8 attempts) that can be cancelled; Wi-Fi/cellular switches probe and recover automatically with a notice; unexpected disconnects can post a local notification (toggleable). With a tmux session configured, reconnecting re-attaches to your original session.
 - Live Activity (iOS 16.1+): session/reconnect status and latency on the Lock Screen and Dynamic Island, sharing the widget extension; silently degrades when signing does not support it. Settings include a bilingual note on iOS background keep-alive limits.
 - iOS limitation: the system suspends the app in the background, so SSH cannot stay connected indefinitely — this is a platform limit. tmux + auto-reconnect is the standard answer. Mosh has only a reserved Transport interface; v1 does not claim support.
@@ -111,8 +124,9 @@ Status: ✅ Implemented · 🔶 Partial (with limits) · 🧩 Reserved (interfac
 
 - Browse, navigate, refresh; upload from Files / iCloud, download via the system share sheet.
 - New folder, rename, delete (recursive for directories), chmod.
-- Preview and edit text/log files in place; chunked transfers with progress and queue state.
-- Resume is not implemented yet (interface reserved); transfer large files on a stable network.
+- Preview and edit text/log files in place with edit-conflict detection before saving (force-overwrite or discard); images/PDFs preview via QuickLook after download.
+- Resume: downloads continue from local bytes, uploads continue from the remote size; existing targets offer resume/overwrite/skip/auto-rename, and rename conflicts error clearly instead of silently overwriting.
+- Serial transfer queue with pause/resume/cancel/clear; per-host directory favorites, batch download selection and multi-file upload; opening SFTP from the terminal starts in the OSC 7 current directory.
 
 ## 📊 Server Monitor
 
@@ -121,7 +135,8 @@ A FinalShell-style server status panel on your phone:
 - CPU total and per-core, memory / Swap, disk, network up/down rates, load, uptime, process count.
 - Process list (sorted by CPU), Docker container status with start/stop/restart, systemd service status and actions, listening ports.
 - How it works: periodic sampling over an SSH exec channel running a read-only script that reads `/proc` and friends — **zero install on the server**, no agent. Linux first; non-Linux or missing commands degrade gracefully (those sections simply hide).
-- Sampling interval adjustable in Settings (1–10 s); every sample also updates the widget snapshot.
+- Sampling interval adjustable in Settings (1–10 s); light metrics sample every round while processes/Docker/services/ports sample less often outside the monitor tab; sampling pauses in the background and widget snapshot reloads are throttled.
+- CPU/memory/disk trend curves (last 60 samples); CPU/disk threshold alerts (adjustable, 10-minute cooldown); Docker/systemd stop and restart require danger confirmation. Power-saving mode (or system Low Power Mode) reduces sampling, stretches keepalive, and disables list auto-ping.
 
 ## 🔀 Forwarding & Proxy
 
@@ -135,7 +150,7 @@ A FinalShell-style server status panel on your phone:
 - Home-screen widgets as information panels (in the spirit of Scripting data panels): small/medium/large showing hostname, online status, CPU / memory / disk gauges, network rates, load, uptime and update time; medium/large can show several hosts.
 - Lock-screen widgets (iOS 16+): circular / rectangular / inline. Tapping a widget deep-links via `freeshell://host/<id>` to that host.
 - Widgets never open SSH: the main app samples and writes a snapshot to the App Group container; the extension only reads it. Snapshots older than 30 minutes are labeled stale instead of pretending to be live. If your signing tool strips the App Group entitlement, widgets show a degraded placeholder; keep the App Group when re-signing to restore them.
-- Shortcuts / App Intents (iOS 16+): "Open Freeshell" and "Server Status", with bilingual titles.
+- Shortcuts / App Intents (iOS 16+): "Open Freeshell", "Server Status", "Connect to Host" and "Run Command on Host" — the latter two take a host (and command) parameter, with bilingual titles. A Control Center widget (iOS 18+) connects to the first host; lock-screen widgets (iOS 16+) deep-link to a host. Widget language follows the in-app language choice.
 - 13 preset command snippets (system overview, disk ranking, port usage, Docker, logs, with `{{variables}}`), bilingual; existing users get them seeded once on upgrade without overwriting existing snippets, and deleted presets are not re-added.
 - Interactive widget buttons (iOS 17+) are intentionally not faked in v1 — deep links only; see source comments for why.
 
@@ -144,7 +159,9 @@ A FinalShell-style server status panel on your phone:
 - Encrypted export/import: full config (optionally including passwords and private keys) encrypted with AES-GCM, key derived from your password via PBKDF2; import by merge or full overwrite.
 - WebDAV sync: the encrypted package goes to your own WebDAV; the server only ever sees ciphertext.
 - iCloud sync: encrypted package via iCloud key-value storage (size-limited; oversized configs prompt you to use WebDAV).
-- AltStore source export from Settings.
+- AltStore source export from Settings — share it so others can add it to install and receive updates.
+- Sync downloads never silently overwrite: conflicting hosts are resolved per host (keep local/remote), and a config version-history snapshot (up to 10, restorable) is saved before every import/sync/restore.
+- Sanitized QR sharing: a single host config as a QR code (no password/private key/proxy password) that others scan to import before adding their own credentials; sanitized diagnostics export contains only version/counts/settings state, no credentials or host addresses.
 - No account system and no official server: sync uses your own storage.
 
 ## 🛡️ Security & Privacy
@@ -153,11 +170,12 @@ A FinalShell-style server status panel on your phone:
 - Passwords, private keys, passphrases, proxy passwords and the PIN hash live only in the Keychain; logs never contain credentials.
 - App lock (Face ID / Touch ID / PIN), background privacy cover, clipboard auto-clear (optional 30/60/300 s).
 - Export passwords must be at least 8 characters; treat an export that includes credentials like a private key file.
+- Signing-expiry reminder reads the embedded.mobileprovision expiration date (falling back to first launch + chosen validity) and notifies before expiry; in-app GitHub update check is manual by default (auto-check off).
 
 ## 🌐 Languages
 
 - Bilingual from day one: Simplified Chinese (zh-Hans) + English across all UI copy, error messages, widgets, shortcut titles and permission descriptions. Terminal output itself is not translated.
-- Follows the system language by default; switch manually in Settings → Language, effective immediately.
+- Follows the system language by default; switch manually in Settings → Language, effective immediately, and widgets follow the same choice.
 - iOS 14-compatible implementation: `zh-Hans.lproj` / `en.lproj` Localizable.strings with custom bundle lookup, no high-version-only localization APIs.
 
 ## 🚀 Usage
@@ -192,8 +210,24 @@ A FinalShell-style server status panel on your phone:
 - [ ] v1.0.2: pinch/slider font size remembered per host; scrollback find, copy line, terminal-menu monitor/SFTP work
 - [ ] v1.0.2: latency in status bar, reconnect countdown and cancel, Wi-Fi/5G switch recovery, disconnect notification
 - [ ] v1.0.2: one-tap key deployment succeeds and re-deploying does not duplicate; Live Activity (iOS 16.1+) shows on Lock Screen
+- [ ] v1.0.3: switch the global theme and watch open sessions update background/foreground/colored output/cursor; per-host theme wins, "Follow Global" follows Settings; choice survives relaunch
+- [ ] v1.0.3: keyboard bar/paste/snippet input feels responsive; latency HUD separates local write/echo/RTT; predictive echo off by default, and when on it never predicts at password prompts or in vim
+- [ ] v1.0.3: background long command bell notification; after confirming shell integration, completion notifications and SFTP opening in the current directory
+- [ ] v1.0.3: split sessions, broadcast red banner, scrollback save/share, font/color import, cursor shape
+- [ ] v1.0.3: SFTP favorites/batch/image-PDF preview/edit conflict/resume/queue pause-resume; QR share and scan import; sync conflict resolution and history restore
+- [ ] v1.0.3: widget language follows the app; parameterized shortcuts connect/run on a chosen host; Control Center widget (iOS 18+); signing expiry and update check
 
 ## 📝 Changelog
+
+### v1.0.3 (4) — 2026-12-29
+
+- Terminal theme fix (root causes: host editing forced the Midnight theme over the global choice with no "Follow Global" option; open sessions kept a connect-time snapshot; the SwiftTerm layer background was not synced and themes had no ANSI palette): follow-global with one-time migration, per-host priority, immediate application to open sessions (background/foreground/ANSI 16 colors/cursor), imported color schemes and a custom-theme model.
+- Input latency: keyboard bar/snippets/paste unified through the terminal send entry (SwiftTerm 150 ms immediate-display window), single ordered direct-send channel, output ring buffer, press-down core accessory keys, tiered monitor sampling with background pause, latency breakdown HUD (local write/echo/RTT), experimental predictive echo (off by default, hard-disabled for passwords/full-screen apps, rollback on mismatch).
+- Terminal: BEL command-completion notifications, optional OSC 133/7 shell integration (in-app confirmation before writing to the server), OSC 7 directory ↔ SFTP, split dual sessions with ⌘T/⌘W/⌘number, broadcast red warning banner, scrollback save/share, font and iTerm color import, cursor shape/blink.
+- Hosts & productivity: swipe actions (iOS 15+), recents-first with last latency/connected time, batch snippets with variables/preview/danger confirmation, sanitized QR sharing and scan import, sanitized diagnostics export.
+- SFTP: directory favorites, batch download/upload, image/PDF QuickLook preview, edit-conflict detection, resume with overwrite policies, queue pause/resume/cancel.
+- Sync & system: per-host sync conflict resolution, config version history, signing-expiry reminder, in-app update check, parameterized shortcuts (connect/run on a chosen host), lock-screen and Control Center (iOS 18+) one-tap connect, widget language follows the app, monitor trend curves with CPU/disk threshold alerts, power-saving mode; CI now runs FreeshellKit unit tests.
+- Dependency limits labeled honestly (new list in Settings): keyboard-interactive 2FA, remote forwarding -R, agent forwarding and Mosh are limited by Citadel 0.9.2 / swift-nio-ssh 0.3.2 and clearly disabled in the UI; RSA PEM / ECDSA OpenSSH import with public-key fingerprints but cannot authenticate, failing with a clear error.
 
 ### v1.0.2 (3) — 2026-12-28
 
