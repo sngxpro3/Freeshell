@@ -36,3 +36,5 @@
 "widget.sample.host1" = "Sample Web Server";
 "widget.sample.host2" = "Sample Database";
 "widget.sample.host3" = "Sample Backup";
+"widget.control.connect" = "Connect Server";
+"widget.control.description" = "Open Freeshell and connect to the first host";

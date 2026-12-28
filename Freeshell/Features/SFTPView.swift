@@ -2,8 +2,11 @@ import SwiftUI
 import FreeshellKit
 
 struct SFTPView: View {
+    @EnvironmentObject var state: AppState
     @EnvironmentObject var lm: LanguageManager
     @ObservedObject var service: SFTPService
+    /// 收藏按主机隔离；nil 时收藏不可用（独立会话弹窗仍传 hostID）。
+    var hostID: UUID?
     @State private var showNewFolder = false
     @State private var newFolderName = ""
     @State private var renameTarget: RemoteFile?
@@ -16,6 +19,12 @@ struct SFTPView: View {
     @State private var editText = ""
     @State private var previewText: String?
     @State private var previewTitle = ""
+    @State private var quickLookURL: URL?
+    @State private var selectMode = false
+    @State private var selectedPaths: Set<String> = []
+    @State private var deleteTarget: RemoteFile?
+    @State private var editMeta: RemoteFile?
+    @State private var editConflict = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -37,6 +46,29 @@ struct SFTPView: View {
                     Button(action: { showUploadPicker = true }) {
                         Label(lm.t("sftp.upload"), systemImage: "arrow.up.doc")
                     }
+                    Button(action: toggleFavoriteCurrent) {
+                        Label(lm.t(isCurrentFavorite
+                                    ? "sftp.favorite.remove" : "sftp.favorite.add"),
+                              systemImage: isCurrentFavorite ? "star.fill" : "star")
+                    }
+                    ForEach(favorites, id: \.self) { path in
+                        Button(action: { Task { await service.navigate(to: path) } }) {
+                            Label(path, systemImage: "star")
+                        }
+                    }
+                    Button(action: {
+                        selectMode.toggle()
+                        selectedPaths = []
+                    }) {
+                        Label(lm.t(selectMode ? "sftp.select.done" : "sftp.select"),
+                              systemImage: "checkmark.circle")
+                    }
+                    if selectMode, !selectedPaths.isEmpty {
+                        Button(action: downloadSelected) {
+                            Label(lm.tf("sftp.download.batch", selectedPaths.count),
+                                  systemImage: "arrow.down.doc")
+                        }
+                    }
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -46,16 +78,36 @@ struct SFTPView: View {
 
             if !service.transfers.isEmpty {
                 VStack(spacing: 4) {
-                    ForEach(service.transfers.prefix(3)) { item in
+                    ForEach(service.transfers.prefix(4)) { item in
                         HStack(spacing: 8) {
                             Image(systemName: item.isUpload ? "arrow.up.circle" : "arrow.down.circle")
                             Text(item.name).font(.caption).lineLimit(1)
                             ProgressView(value: item.progress)
-                            Text(item.failed ? lm.t("sftp.transfer.failed")
-                                 : item.finished ? lm.t("sftp.transfer.done")
-                                 : String(format: "%.0f%%", item.progress * 100))
+                            Text(transferStatusText(item))
                                 .font(.caption2).foregroundColor(.secondary)
+                            if item.state == "running" {
+                                Button(action: { service.pauseTransfer(item.id) }) {
+                                    Image(systemName: "pause.circle")
+                                }
+                            } else if item.state == "paused" {
+                                Button(action: { service.resumeTransfer(item.id) }) {
+                                    Image(systemName: "play.circle")
+                                }
+                            }
+                            if !item.finished, !item.failed, item.state != "cancelled" {
+                                Button(action: { service.cancelTransfer(item.id) }) {
+                                    Image(systemName: "xmark.circle")
+                                }
+                                .foregroundColor(.red)
+                            }
                         }
+                    }
+                    HStack {
+                        Spacer()
+                        Button(lm.t("sftp.transfer.clear")) {
+                            service.clearFinishedTransfers()
+                        }
+                        .font(.caption2)
                     }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 6)
@@ -74,10 +126,21 @@ struct SFTPView: View {
             }
         }
         .sheet(isPresented: $showUploadPicker) {
-            DocumentPicker { url in
+            MultiDocumentPicker { urls in
                 showUploadPicker = false
-                Task { await service.upload(localURL: url) }
+                Task { await service.uploadBatch(localURLs: urls) }
             }
+        }
+        .sheet(item: $quickLookURL) { url in
+            QuickLookPreview(url: url)
+        }
+        .alert(item: $deleteTarget) { file in
+            Alert(title: Text(lm.t("common.danger.confirm.title")),
+                  message: Text(lm.tf("sftp.delete.confirm", file.name)),
+                  primaryButton: .destructive(Text(lm.t("common.delete"))) {
+                      Task { await service.delete(file: file) }
+                  },
+                  secondaryButton: .cancel(Text(lm.t("common.cancel"))))
         }
         .sheet(item: $shareURL) { url in
             ShareSheet(items: [url])
@@ -90,10 +153,17 @@ struct SFTPView: View {
                     .navigationBarItems(
                         leading: Button(lm.t("common.cancel")) { editTarget = nil },
                         trailing: Button(lm.t("common.save")) {
-                            Task { await service.writeText(file: file, text: editText) }
-                            editTarget = nil
+                            saveEdit(file: file, force: false)
                         })
             }
+        }
+        .alert(isPresented: $editConflict) {
+            Alert(title: Text(lm.t("sftp.edit.conflict.title")),
+                  message: Text(lm.t("sftp.edit.conflict")),
+                  primaryButton: .destructive(Text(lm.t("sftp.edit.force"))) {
+                      if let file = editTarget { saveEdit(file: file, force: true) }
+                  },
+                  secondaryButton: .cancel(Text(lm.t("common.cancel"))))
         }
         .sheet(isPresented: $showNewFolder) {
             NavigationView {
@@ -152,6 +222,11 @@ struct SFTPView: View {
 
     private func fileRow(_ file: RemoteFile) -> some View {
         HStack(spacing: 10) {
+            if selectMode, !file.isDirectory {
+                Image(systemName: selectedPaths.contains(file.path)
+                      ? "checkmark.circle.fill" : "circle")
+                    .foregroundColor(.accentColor)
+            }
             Image(systemName: file.isDirectory ? "folder.fill" : iconFor(file.name))
                 .foregroundColor(file.isDirectory ? .accentColor : .secondary)
                 .frame(width: 24)
@@ -169,7 +244,13 @@ struct SFTPView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            if file.isDirectory {
+            if selectMode, !file.isDirectory {
+                if selectedPaths.contains(file.path) {
+                    selectedPaths.remove(file.path)
+                } else {
+                    selectedPaths.insert(file.path)
+                }
+            } else if file.isDirectory {
                 Task { await service.navigate(to: file.path) }
             } else {
                 preview(file)
@@ -196,9 +277,9 @@ struct SFTPView: View {
                 chmodText = String(format: "%o", (file.permissions ?? 0o644) & 0o777)
                 chmodTarget = file
             }) { Label("chmod", systemImage: "lock") }
-            Button(action: {
-                Task { await service.delete(file: file) }
-            }) { Label(lm.t("common.delete"), systemImage: "trash") }
+            Button(action: { deleteTarget = file }) {
+                Label(lm.t("common.delete"), systemImage: "trash")
+            }
         }
     }
 
@@ -216,9 +297,10 @@ struct SFTPView: View {
                 }
             }
         } else {
+            // 图片/PDF/其他文档：下载后 QuickLook 预览。
             Task {
                 if let url = await service.download(file: file) {
-                    await MainActor.run { shareURL = url }
+                    await MainActor.run { quickLookURL = url }
                 }
             }
         }
@@ -226,12 +308,72 @@ struct SFTPView: View {
 
     private func edit(_ file: RemoteFile) {
         Task {
-            if let text = try? await service.readText(file: file) {
+            if let result = try? await service.readTextWithMeta(file: file) {
                 await MainActor.run {
-                    editText = text
+                    editText = result.text
+                    editMeta = result.meta
                     editTarget = file
                 }
             }
+        }
+    }
+
+    private func saveEdit(file: RemoteFile, force: Bool) {
+        Task {
+            do {
+                try await service.writeText(file: file, text: editText,
+                                            openedMeta: editMeta, force: force)
+                await MainActor.run { editTarget = nil }
+            } catch {
+                await MainActor.run { editConflict = true }
+            }
+        }
+    }
+
+    // MARK: - 收藏 / 批量 / 传输状态
+
+    private var favorites: [String] {
+        guard let hostID else { return [] }
+        return state.sftpFavorites[hostID.uuidString] ?? []
+    }
+
+    private var isCurrentFavorite: Bool {
+        favorites.contains(service.currentPath)
+    }
+
+    private func toggleFavoriteCurrent() {
+        guard let hostID else { return }
+        let key = hostID.uuidString
+        var list = state.sftpFavorites[key] ?? []
+        if let idx = list.firstIndex(of: service.currentPath) {
+            list.remove(at: idx)
+        } else {
+            list.append(service.currentPath)
+        }
+        state.sftpFavorites[key] = list
+        state.save()
+    }
+
+    private func downloadSelected() {
+        let targets = service.files.filter { selectedPaths.contains($0.path) }
+        selectMode = false
+        selectedPaths = []
+        Task {
+            let urls = await service.downloadBatch(files: targets)
+            if let first = urls.first {
+                await MainActor.run { shareURL = first }
+            }
+        }
+    }
+
+    private func transferStatusText(_ item: TransferItem) -> String {
+        switch item.state {
+        case "queued": return lm.t("sftp.transfer.queued")
+        case "paused": return lm.t("sftp.transfer.paused")
+        case "cancelled": return lm.t("sftp.transfer.cancelled")
+        case "failed": return lm.t("sftp.transfer.failed")
+        case "done": return lm.t("sftp.transfer.done")
+        default: return String(format: "%.0f%%", item.progress * 100)
         }
     }
 

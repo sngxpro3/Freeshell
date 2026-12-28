@@ -1,3 +1,4 @@
 "NSFaceIDUsageDescription" = "使用 Face ID 解锁 Freeshell 并保护已保存的服务器凭据";
 "NSLocalNetworkUsageDescription" = "连接局域网内的服务器并测量延迟";
 "CFBundleDisplayName" = "Freeshell";
+"NSCameraUsageDescription" = "扫描主机二维码以导入其配置";

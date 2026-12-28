@@ -21,7 +21,7 @@ struct HostEditView: View {
     @State private var startupCommand = ""
     @State private var defaultDirectory = ""
     @State private var tmuxSession = ""
-    @State private var themeID = "midnight"
+    @State private var themeID = ""
     @State private var jumpHostID: UUID?
     @State private var useProxy = false
     @State private var proxyKind = "socks5"
@@ -87,8 +87,9 @@ struct HostEditView: View {
                     field(lm.t("host.tmux"), text: $tmuxSession)
                     field(lm.t("host.startup"), text: $startupCommand)
                     Picker(lm.t("settings.theme"), selection: $themeID) {
-                        ForEach(TerminalTheme.all) { theme in
-                            Text(lm.t(theme.nameKey)).tag(theme.id)
+                        Text(lm.t("theme.followglobal")).tag("")
+                        ForEach(TerminalTheme.all(custom: state.settings.customThemes)) { theme in
+                            Text(theme.label(lm)).tag(theme.id)
                         }
                     }
                 }
@@ -189,7 +190,7 @@ struct HostEditView: View {
         startupCommand = host.startupCommand
         defaultDirectory = host.defaultDirectory
         tmuxSession = host.tmuxSession
-        themeID = host.themeID.isEmpty ? "midnight" : host.themeID
+        themeID = host.themeID
         jumpHostID = host.jumpHostID
         monitorEnabled = host.monitorEnabled
         forwards = host.forwards
@@ -208,7 +209,7 @@ struct HostEditView: View {
                                           lastConnectedAt: nil, identityID: nil,
                                           authKind: "password", keyID: nil,
                                           startupCommand: "", defaultDirectory: "",
-                                          tmuxSession: "", themeID: "midnight",
+                                          tmuxSession: "", themeID: "",
                                           jumpHostID: nil, proxy: nil, forwards: [],
                                           monitorEnabled: true, sortIndex: state.hosts.count,
                                           createdAt: Date(), updatedAt: Date())

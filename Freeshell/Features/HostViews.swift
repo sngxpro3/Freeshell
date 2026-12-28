@@ -17,6 +17,7 @@ struct HostListView: View {
     @State private var showImport = false
     @State private var deployKeyHost: HostProfile?
     @State private var importText = ""
+    @State private var deleteTarget: HostProfile?
 
     struct HostKeyPrompt: Identifiable {
         let id = UUID()
@@ -29,9 +30,16 @@ struct HostListView: View {
     }
 
     var filtered: [HostProfile] {
-        let sorted = state.hosts.sorted {
-            ($0.isFavorite ? 0 : 1, $0.sortIndex, $0.name.lowercased()) <
-            ($1.isFavorite ? 0 : 1, $1.sortIndex, $1.name.lowercased())
+        let recentFirst = state.settings.hostsRecentFirst
+        let sorted = state.hosts.sorted { a, b in
+            if a.isFavorite != b.isFavorite { return a.isFavorite }
+            if recentFirst {
+                let aDate = a.lastConnectedAt ?? .distantPast
+                let bDate = b.lastConnectedAt ?? .distantPast
+                if aDate != bDate { return aDate > bDate }
+            }
+            if a.sortIndex != b.sortIndex { return a.sortIndex < b.sortIndex }
+            return a.name.lowercased() < b.name.lowercased()
         }
         guard !search.isEmpty else { return sorted }
         let q = search.lowercased()
@@ -67,7 +75,7 @@ struct HostListView: View {
                             if !hosts.isEmpty {
                                 Section(header: Text(group == "__default__" ? lm.t("hosts.group.default") : group)) {
                                     ForEach(hosts) { host in
-                                        hostRow(host)
+                                        hostRowWithSwipe(host)
                                     }
                                     .onDelete { offsets in
                                         for index in offsets { deleteHost(hosts[index]) }
@@ -152,6 +160,80 @@ struct HostListView: View {
             }
         }
         .navigationViewStyle(StackNavigationViewStyle())
+        .onAppear {
+            loadPersistedPings()
+            if !state.settings.powerSavingEnabled {
+                pingAll()
+            }
+        }
+        .alert(item: $deleteTarget) { host in
+            Alert(title: Text(lm.t("common.danger.confirm.title")),
+                  message: Text(lm.tf("hosts.delete.confirm",
+                                       host.name.isEmpty ? host.hostname : host.name)),
+                  primaryButton: .destructive(Text(lm.t("common.delete"))) {
+                      deleteHost(host)
+                  },
+                  secondaryButton: .cancel(Text(lm.t("common.cancel"))))
+        }
+    }
+
+    /// 左滑快捷操作：连接/收藏/编辑/删除（iOS 15+ swipeActions，低版本保留长按菜单）。
+    @ViewBuilder
+    private func hostRowWithSwipe(_ host: HostProfile) -> some View {
+        if #available(iOS 15.0, *) {
+            hostRow(host)
+                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                    Button(action: { connect(host) }) {
+                        Label(lm.t("hosts.connect"), systemImage: "terminal")
+                    }
+                    .tint(.green)
+                    Button(action: { toggleFavorite(host) }) {
+                        Label(lm.t(host.isFavorite ? "hosts.unfavorite" : "hosts.favorite"),
+                              systemImage: "star")
+                    }
+                    .tint(.yellow)
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive, action: { deleteTarget = host }) {
+                        Label(lm.t("common.delete"), systemImage: "trash")
+                    }
+                    Button(action: { editingHost = host }) {
+                        Label(lm.t("common.edit"), systemImage: "pencil")
+                    }
+                    .tint(.blue)
+                    Button(action: { ping(host) }) {
+                        Label(lm.t("hosts.ping"), systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .tint(.gray)
+                }
+        } else {
+            hostRow(host)
+        }
+    }
+
+    private func toggleFavorite(_ host: HostProfile) {
+        if let idx = state.hosts.firstIndex(where: { $0.id == host.id }) {
+            state.hosts[idx].isFavorite.toggle()
+            state.save()
+        }
+    }
+
+    /// 上次延迟持久化（UserDefaults），进列表先显示旧值再刷新。
+    private func loadPersistedPings() {
+        guard pingResults.isEmpty,
+              let raw = UserDefaults.standard.dictionary(forKey: "freeshell.lastPings")
+        else { return }
+        for (key, value) in raw {
+            if let id = UUID(uuidString: key), let ms = value as? Double {
+                pingResults[id] = ms
+            }
+        }
+    }
+
+    private func persistPings() {
+        let raw = Dictionary(uniqueKeysWithValues:
+            pingResults.map { ($0.key.uuidString, $0.value) })
+        UserDefaults.standard.set(raw, forKey: "freeshell.lastPings")
     }
 
     private func hostRow(_ host: HostProfile) -> some View {
@@ -166,6 +248,10 @@ struct HostListView: View {
                     .font(.caption).foregroundColor(.secondary).lineLimit(1)
                 if !host.tags.isEmpty {
                     Text(host.tags.joined(separator: " · "))
+                        .font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                }
+                if let last = host.lastConnectedAt {
+                    Text(lm.tf("hosts.lastconnected", relativeTime(last)))
                         .font(.caption2).foregroundColor(.secondary).lineLimit(1)
                 }
             }
@@ -196,12 +282,7 @@ struct HostListView: View {
             Button(action: { editingHost = host }) {
                 Label(lm.t("common.edit"), systemImage: "pencil")
             }
-            Button(action: {
-                if let idx = state.hosts.firstIndex(where: { $0.id == host.id }) {
-                    state.hosts[idx].isFavorite.toggle()
-                    state.save()
-                }
-            }) {
+            Button(action: { toggleFavorite(host) }) {
                 Label(host.isFavorite ? lm.t("hosts.unfavorite") : lm.t("hosts.favorite"),
                       systemImage: "star")
             }
@@ -220,7 +301,7 @@ struct HostListView: View {
             Button(action: { ping(host) }) {
                 Label(lm.t("hosts.ping"), systemImage: "antenna.radiowaves.left.and.right")
             }
-            Button(action: { deleteHost(host) }) {
+            Button(action: { deleteTarget = host }) {
                 Label(lm.t("common.delete"), systemImage: "trash")
             }
         }
@@ -252,6 +333,12 @@ struct HostListView: View {
         }
     }
 
+    private func relativeTime(_ date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: lm.effectiveCode)
+        return formatter.localizedString(for: date, relativeTo: Date())
+    }
+
     private func deleteHost(_ host: HostProfile) {
         state.hosts.removeAll { $0.id == host.id }
         KeychainStore.shared.delete(KeychainStore.passwordAccount(hostID: host.id))
@@ -261,7 +348,10 @@ struct HostListView: View {
     private func ping(_ host: HostProfile) {
         Task {
             if let ms = await PingService.measure(host: host.hostname, port: host.port) {
-                await MainActor.run { pingResults[host.id] = ms }
+                await MainActor.run {
+                    pingResults[host.id] = ms
+                    persistPings()
+                }
             }
         }
     }
@@ -279,8 +369,12 @@ struct HostListView: View {
         connectingHost = host
         Task {
             do {
-                _ = try await sessions.openSession(host: host, state: state,
-                                                   passwordOverride: passwordOverride)
+                let session = try await sessions.openSession(
+                    host: host, state: state, passwordOverride: passwordOverride)
+                if let command = state.pendingCommand {
+                    state.pendingCommand = nil
+                    session.send(text: command + "\n")
+                }
                 if savePassword, let passwordOverride {
                     KeychainStore.shared.set(passwordOverride,
                                              for: KeychainStore.passwordAccount(hostID: host.id))

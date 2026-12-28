@@ -44,6 +44,15 @@ final class TerminalSession: ObservableObject, Identifiable {
     @Published var reconnectCountdown: Int?
     /// 网络切换提示类型："wifi" / "cellular" / "other"，短暂显示后自动清除。
     @Published var networkNoticeKind: String?
+    /// OSC 7 上报的远端当前目录（联动 SFTP 打开位置）。
+    @Published var currentDirectory: String?
+    /// 是否处于 alternate screen（vim/tmux 全屏），预测回显硬禁用判定。
+    @Published var alternateScreenActive = false
+    /// 最近一条命令退出码（OSC 133 D），未知为 nil。
+    @Published var lastExitCode: Int?
+    /// 延迟打点：本地入队→写完成毫秒 / 写完成→首个回显毫秒（与 exec RTT 分开）。
+    @Published var localWriteMs: Double?
+    @Published var echoMs: Double?
     /// 密码提示输入的密码（仅内存保留，供信任后重连；成功后写入 Keychain 并清除）。
     private var lastPasswordOverride: String?
     /// 最近一次连接用的 AppState（弱引用），供重连/网络恢复时使用。
@@ -61,7 +70,22 @@ final class TerminalSession: ObservableObject, Identifiable {
     var cols: Int = 80
     var rows: Int = 24
     var onOutput: ((ArraySlice<UInt8>) -> Void)?
-    var outputBuffer: [UInt8] = []
+    /// 回滚环形缓冲（512KiB 定容），snapshot 供回放/复制/导出。
+    private(set) var outputRing = ByteRingBuffer(capacity: 512 * 1024)
+    var outputBuffer: [UInt8] { outputRing.snapshot() }
+
+    /// 输出旁路扫描（BEL / OSC 7 / OSC 133 / alternate screen）。
+    private let scanner = TerminalOutputScanner()
+    private var commandStartedAt: Date?
+    private var lastBellNotifyAt: Date?
+    /// 串行发送队列：单消费者保序写 PTY，消除每键一个无序 Task。
+    private var sendContinuation: AsyncStream<[UInt8]>.Continuation?
+    private var sendTask: Task<Void, Never>?
+    private var lastInputAt: Date?
+    private var lastWriteDoneAt: Date?
+    /// 预测回显待对账字节（实验性，默认关）。
+    private var predictedPending: [UInt8] = []
+    private var passwordPromptSuspected = false
 
     // MOTD 折叠捕获状态：连接初期暂扣输出，识别到 shell 提示符后
     // 把提示符之前的内容折叠为 loginBannerText，只把提示符起的内容喂终端。
@@ -195,11 +219,118 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     @MainActor
     private func deliver(_ bytes: [UInt8]) {
-        outputBuffer.append(contentsOf: bytes)
-        if outputBuffer.count > 512 * 1024 {
-            outputBuffer.removeFirst(outputBuffer.count - 512 * 1024)
+        outputRing.append(bytes)
+        // 延迟打点：写完成 -> 首个回显到达（近似网络回显耗时）。
+        if let written = lastWriteDoneAt {
+            echoMs = Date().timeIntervalSince(written) * 1000
+            lastWriteDoneAt = nil
         }
-        onOutput?(ArraySlice(bytes))
+        handleScanEvents(scanner.scan(ArraySlice(bytes)))
+        updatePasswordPromptHeuristic(bytes)
+        let visible = reconcilePrediction(with: bytes)
+        if !visible.isEmpty {
+            onOutput?(ArraySlice(visible))
+        }
+    }
+
+    /// 扫描事件处理：目录联动、命令完成/BEL 通知、alternate screen 状态。
+    @MainActor
+    private func handleScanEvents(_ events: [TerminalOutputScanner.Event]) {
+        guard let appState = lastAppState else { return }
+        for event in events {
+            switch event {
+            case .currentDirectory(let path):
+                currentDirectory = path
+            case .alternateScreen(let active):
+                alternateScreenActive = active
+                if active { predictedPending = [] }
+            case .commandExecuted:
+                commandStartedAt = Date()
+            case .commandFinished(let exitCode):
+                lastExitCode = exitCode
+                let duration = commandStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+                commandStartedAt = nil
+                guard appState.settings.commandNotifyEnabled else { break }
+                // 后台、长命令或失败时通知；前台短命令不打扰。
+                let background = UIApplication.shared.applicationState != .active
+                if background || duration >= 10 || (exitCode ?? 0) != 0 {
+                    let codeText = exitCode.map { " (exit \($0))" } ?? ""
+                    Notify.post(
+                        title: L10n.tf("notify.command.done.title", hostDisplayName),
+                        body: L10n.tf("notify.command.done.body",
+                                      Int(duration.rounded())) + codeText,
+                        identifier: "freeshell-cmd-\(id.uuidString)")
+                }
+            case .bell:
+                guard appState.settings.commandNotifyEnabled else { break }
+                // BEL 先行：节流 10 秒，后台才发通知，前台只靠震动（delegate）。
+                let now = Date()
+                if let last = lastBellNotifyAt, now.timeIntervalSince(last) < 10 { break }
+                lastBellNotifyAt = now
+                if UIApplication.shared.applicationState != .active {
+                    Notify.post(title: L10n.tf("notify.bell.title", hostDisplayName),
+                                body: L10n.t("notify.bell.body"),
+                                identifier: "freeshell-bell-\(id.uuidString)")
+                }
+            case .notify(let title, let body):
+                guard appState.settings.commandNotifyEnabled else { break }
+                Notify.post(title: title.isEmpty ? hostDisplayName : title,
+                            body: body,
+                            identifier: "freeshell-osc777-\(id.uuidString)-\(UUID().uuidString)")
+            case .promptStart, .commandStart:
+                break
+            }
+        }
+    }
+
+    /// 密码提示启发式：最近输出含 password/passphrase/密码 时怀疑在输密码，
+    /// 预测回显硬禁用，直到出现换行输出（登录完成/失败）解除。
+    @MainActor
+    private func updatePasswordPromptHeuristic(_ bytes: [UInt8]) {
+        let text = String(decoding: bytes.suffix(512), as: UTF8.self).lowercased()
+        if text.contains("password") || text.contains("passphrase")
+            || text.contains("密码") || text.contains("口令") {
+            passwordPromptSuspected = true
+            predictedPending = []
+        } else if passwordPromptSuspected, bytes.contains(0x0A) {
+            passwordPromptSuspected = false
+        }
+    }
+
+    /// 预测回显对账：服务器回显与预测一致则吞掉重复字节；
+    /// 不一致则先用退格擦除预测再原样显示（可回滚），并清空预测队列。
+    @MainActor
+    private func reconcilePrediction(with bytes: [UInt8]) -> [UInt8] {
+        guard !predictedPending.isEmpty else { return bytes }
+        var index = 0
+        while index < bytes.count, index < predictedPending.count,
+              bytes[index] == predictedPending[index] {
+            index += 1
+        }
+        if index == predictedPending.count {
+            predictedPending = []
+            return Array(bytes[index...])
+        }
+        // 部分匹配后分叉或完全不匹配：回滚剩余预测。
+        let remaining = predictedPending.count - index
+        predictedPending = []
+        var rollback: [UInt8] = []
+        for _ in 0..<remaining { rollback += [0x08, 0x20, 0x08] }
+        return rollback + Array(bytes[index...])
+    }
+
+    /// 是否允许预测回显：设置开启 + 非 alternate screen + 非密码提示 + 已连接。
+    var predictionAllowed: Bool {
+        guard let appState = lastAppState else { return false }
+        return appState.settings.predictiveEchoEnabled
+            && !alternateScreenActive
+            && !passwordPromptSuspected
+            && state == .connected
+    }
+
+    /// 回滚纯文本（去 ANSI），供保存/分享。
+    func scrollbackText() -> String {
+        Self.stripANSI(String(decoding: outputRing.snapshot(), as: UTF8.self))
     }
 
     private static func containsAlternateScreen(_ bytes: [UInt8]) -> Bool {
@@ -312,7 +443,11 @@ final class TerminalSession: ObservableObject, Identifiable {
         keepaliveTask?.cancel()
         keepaliveTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                // 省电模式或系统低电量时保活/延迟测量降频，减少 exec 通道抢占。
+                let saving = (self?.lastAppState?.settings.powerSavingEnabled ?? false)
+                    || ProcessInfo.processInfo.isLowPowerModeEnabled
+                let interval: UInt64 = saving ? 60_000_000_000 : 15_000_000_000
+                try? await Task.sleep(nanoseconds: interval)
                 guard let self, let connection = self.connection, connection.isConnected else { return }
                 await self.measureLatency()
             }
@@ -436,18 +571,9 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     private func notifyDisconnected(appState: AppState, reason: String) {
         guard appState.settings.disconnectNotifyEnabled else { return }
-        let center = UNUserNotificationCenter.current()
-        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-            guard granted else { return }
-            let content = UNMutableNotificationContent()
-            content.title = L10n.tf("notify.disconnected.title", self.hostDisplayName)
-            content.body = reason
-            content.sound = .default
-            let request = UNNotificationRequest(
-                identifier: "freeshell-disconnected-\(self.id.uuidString)",
-                content: content, trigger: nil)
-            center.add(request, withCompletionHandler: nil)
-        }
+        Notify.post(title: L10n.tf("notify.disconnected.title", hostDisplayName),
+                    body: reason,
+                    identifier: "freeshell-disconnected-\(id.uuidString)")
     }
 
     @MainActor
@@ -479,13 +605,61 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     // MARK: - 输入 / 尺寸 / 关闭
 
+    /// 输入直发入口：入队到单消费者串行队列保序写 PTY（不再每键一个无序 Task）。
+    /// 键盘条/片段/粘贴/软键盘统一经 TerminalView.send 进 delegate 再到这里，
+    /// 以触发 SwiftTerm 的立即显示窗口（150ms 内回显不等帧率节流）。
     func send(_ bytes: [UInt8]) {
-        // 用户开始输入时若还在暂扣登录提示，先把暂扣内容放行，避免吞输出。
         if bannerCapturing {
             Task { @MainActor in self.flushBannerCaptureAsIs() }
         }
-        guard let writer else { return }
-        Task { try? await writer.write(ByteBuffer(bytes: bytes)) }
+        lastInputAt = Date()
+        maybePredictEcho(bytes)
+        ensureSendLoop()
+        sendContinuation?.yield(bytes)
+    }
+
+    private func ensureSendLoop() {
+        guard sendTask == nil else { return }
+        let stream = AsyncStream<[UInt8]> { continuation in
+            sendContinuation = continuation
+        }
+        sendTask = Task { [weak self] in
+            for await bytes in stream {
+                guard let self, !self.userClosed else { continue }
+                // writer 尚未就绪（连接中）时短暂等待，避免丢首批输入。
+                var waited = 0
+                while self.writer == nil, waited < 40, !self.userClosed {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    waited += 1
+                }
+                guard let writer = self.writer else { continue }
+                let start = Date()
+                try? await writer.write(ByteBuffer(bytes: bytes))
+                await MainActor.run {
+                    self.localWriteMs = Date().timeIntervalSince(start) * 1000
+                    self.lastWriteDoneAt = Date()
+                }
+            }
+        }
+    }
+
+    /// 实验性预测回显：仅单个可打印字符、非 alternate screen、非密码提示时
+    /// 先本地显示，服务器回显到达后对账（见 reconcilePrediction）。
+    private func maybePredictEcho(_ bytes: [UInt8]) {
+        guard predictionAllowed, bytes.count == 1 else { return }
+        let byte = bytes[0]
+        guard byte >= 0x20, byte < 0x7F else { return }
+        predictedPending.append(byte)
+        if predictedPending.count > 64 {
+            // 预测积压过多说明回显异常，放弃预测并回滚。
+            let count = predictedPending.count
+            predictedPending = []
+            var rollback: [UInt8] = []
+            for _ in 0..<count { rollback += [0x08, 0x20, 0x08] }
+            onOutput?(ArraySlice(rollback))
+            return
+        }
+        onOutput?(ArraySlice(bytes))
     }
 
     func send(text: String) {
@@ -506,6 +680,12 @@ final class TerminalSession: ObservableObject, Identifiable {
         keepaliveTask?.cancel()
         ptyTask?.cancel()
         bannerTimeoutTask?.cancel()
+        sendContinuation?.finish()
+        sendContinuation = nil
+        sendTask?.cancel()
+        sendTask = nil
+        predictedPending = []
+        scanner.reset()
         bannerCapturing = false
         bannerBytes = []
         reconnectCountdown = nil
@@ -528,6 +708,10 @@ final class TerminalSession: ObservableObject, Identifiable {
 final class SessionManager: ObservableObject {
     @Published var sessions: [TerminalSession] = []
     @Published var activeSessionID: UUID?
+    /// 分屏第二会话（与 active 并排显示），nil 表示单会话。
+    @Published var splitSessionID: UUID?
+    /// 广播模式：输入同时发往所有已连接会话。默认关，UI 必须醒目标识防误发。
+    @Published var broadcastEnabled = false
     private let pathMonitor = NWPathMonitor()
     private var lastPathStatus: NWPath.Status?
     private var lastInterfaceKind: String?
@@ -594,5 +778,17 @@ final class SessionManager: ObservableObject {
 
     func session(id: UUID?) -> TerminalSession? {
         sessions.first { $0.id == id }
+    }
+
+    /// 广播输入到除来源外的已连接会话（来源会话由其 TerminalView 正常发送）。
+    func broadcast(_ bytes: [UInt8], from source: TerminalSession) {
+        guard broadcastEnabled else { return }
+        for session in sessions where session.id != source.id && session.state == .connected {
+            session.send(bytes)
+        }
+    }
+
+    var broadcastTargetCount: Int {
+        sessions.filter { $0.state == .connected }.count
     }
 }

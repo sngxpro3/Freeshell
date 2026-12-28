@@ -36,3 +36,5 @@
 "widget.sample.host1" = "示例 Web 服务器";
 "widget.sample.host2" = "示例数据库";
 "widget.sample.host3" = "示例备份机";
+"widget.control.connect" = "连接服务器";
+"widget.control.description" = "打开 Freeshell 并连接第一台主机";

@@ -5,6 +5,13 @@ struct MonitorView: View {
     @EnvironmentObject var lm: LanguageManager
     @ObservedObject var service: MonitorService
     var connection: SSHConnection?
+    @State private var pendingDanger: DangerAction?
+
+    struct DangerAction: Identifiable {
+        let id = UUID()
+        var title: String
+        var run: () -> Void
+    }
 
     var body: some View {
         ScrollView {
@@ -36,6 +43,24 @@ struct MonitorView: View {
                                    value: FreeshellFormat.duration(seconds: snap.uptimeSeconds),
                                    percent: nil,
                                    subtitle: lm.tf("monitor.processes.count", snap.processCount))
+                    }
+
+                    if service.history.count >= 2 {
+                        section(title: lm.t("monitor.trend")) {
+                            trendRow(label: "CPU",
+                                     values: service.history.map { $0.cpuTotalPercent },
+                                     color: .green)
+                            trendRow(label: lm.t("monitor.memory"),
+                                     values: service.history.map {
+                                         percent(used: $0.memoryUsed, total: $0.memoryTotal)
+                                     },
+                                     color: .blue)
+                            trendRow(label: lm.t("monitor.disk"),
+                                     values: service.history.map {
+                                         percent(used: $0.diskUsed, total: $0.diskTotal)
+                                     },
+                                     color: .orange)
+                        }
                     }
 
                     if !snap.cpuPerCore.isEmpty {
@@ -135,6 +160,22 @@ struct MonitorView: View {
                 .padding(40)
             }
         }
+        .alert(item: $pendingDanger) { danger in
+            Alert(title: Text(lm.t("common.danger.confirm.title")),
+                  message: Text(danger.title),
+                  primaryButton: .destructive(Text(lm.t("common.confirm"))) { danger.run() },
+                  secondaryButton: .cancel(Text(lm.t("common.cancel"))))
+        }
+    }
+
+    private func trendRow(label: String, values: [Double], color: Color) -> some View {
+        HStack(spacing: 8) {
+            Text(label).font(.caption).frame(width: 52, alignment: .leading)
+            Sparkline(values: values, color: color)
+                .frame(height: 28)
+            Text(String(format: "%.0f%%", values.last ?? 0))
+                .font(.caption).frame(width: 44, alignment: .trailing)
+        }
     }
 
     private func header(_ snap: MonitorSnapshot) -> some View {
@@ -172,10 +213,54 @@ struct MonitorView: View {
     }
     private func docker(_ container: DockerContainer, _ action: String) {
         guard let connection else { return }
-        Task { try? await service.dockerAction(connection: connection, containerID: container.id, action: action) }
+        let run = {
+            Task { try? await service.dockerAction(
+                connection: connection, containerID: container.id, action: action) }
+        }
+        if action == "start" {
+            run()
+        } else {
+            pendingDanger = DangerAction(
+                title: lm.tf("monitor.danger.docker", action, container.name), run: run)
+        }
     }
     private func serviceAction(_ svc: ServiceInfo, _ action: String) {
         guard let connection else { return }
-        Task { try? await service.serviceAction(connection: connection, service: svc.name, action: action) }
+        let run = {
+            Task { try? await service.serviceAction(
+                connection: connection, service: svc.name, action: action) }
+        }
+        if action == "start" {
+            run()
+        } else {
+            pendingDanger = DangerAction(
+                title: lm.tf("monitor.danger.service", action, svc.name), run: run)
+        }
+    }
+}
+
+/// 监控曲线（迷你折线，0-100% 标度）。
+struct Sparkline: View {
+    var values: [Double]
+    var color: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            Path { path in
+                guard values.count >= 2 else { return }
+                let stepX = geo.size.width / CGFloat(values.count - 1)
+                for (index, value) in values.enumerated() {
+                    let x = CGFloat(index) * stepX
+                    let y = geo.size.height
+                        - CGFloat(min(max(value, 0), 100)) / 100 * geo.size.height
+                    if index == 0 {
+                        path.move(to: CGPoint(x: x, y: y))
+                    } else {
+                        path.addLine(to: CGPoint(x: x, y: y))
+                    }
+                }
+            }
+            .stroke(color, lineWidth: 1.5)
+        }
     }
 }

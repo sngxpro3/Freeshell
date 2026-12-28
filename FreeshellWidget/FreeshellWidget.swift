@@ -51,7 +51,13 @@ import FreeshellKit
 /// 统一取词入口。key 必须同时存在于 zh-Hans.lproj 与 en.lproj 的
 /// Localizable.strings 中。
 private func L(_ key: String) -> String {
-    NSLocalizedString(key, comment: "")
+    // 跟随主 App 内语言选择（App Group 共享），未设置时跟随系统。
+    let code = SharedSettings.effectiveLanguageCode
+    if let path = Bundle.main.path(forResource: code, ofType: "lproj"),
+       let bundle = Bundle(path: path) {
+        return bundle.localizedString(forKey: key, value: key, table: nil)
+    }
+    return NSLocalizedString(key, comment: "")
 }
 
 /// 带占位符的取词（格式串来自 Localizable.strings）。
@@ -884,6 +890,40 @@ struct SessionLiveActivityWidget: Widget {
 }
 #endif
 
+// MARK: - 控制中心组件（iOS 18+）：一键连接第一台主机
+
+#if canImport(AppIntents)
+import AppIntents
+
+@available(iOSApplicationExtension 16.0, *)
+struct ConnectFirstHostIntent: AppIntent {
+    static var title: LocalizedStringResource = "widget.control.connect"
+    static var openAppWhenRun: Bool = true
+
+    func perform() async throws -> some IntentResult {
+        if let first = WidgetSnapshotStore().load()?.hosts.first {
+            SharedSettings.setPendingAction(hostID: first.id.uuidString,
+                                            command: nil)
+        }
+        return .result()
+    }
+}
+
+@available(iOSApplicationExtension 18.0, *)
+struct ConnectControlWidget: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(
+            kind: "com.sngxpro3.freeshell.widget.control-connect") {
+            ControlWidgetButton(action: ConnectFirstHostIntent()) {
+                Label(L("widget.control.connect"), systemImage: "terminal")
+            }
+        }
+        .displayName(L("widget.control.connect"))
+        .description(L("widget.control.description"))
+    }
+}
+#endif
+
 @main
 struct FreeshellWidgetBundle: WidgetBundle {
     var body: some Widget {
@@ -891,6 +931,11 @@ struct FreeshellWidgetBundle: WidgetBundle {
         #if canImport(ActivityKit)
         if #available(iOSApplicationExtension 16.1, *) {
             SessionLiveActivityWidget()
+        }
+        #endif
+        #if canImport(AppIntents)
+        if #available(iOSApplicationExtension 18.0, *) {
+            ConnectControlWidget()
         }
         #endif
     }

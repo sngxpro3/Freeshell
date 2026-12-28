@@ -3,21 +3,56 @@ import UIKit
 import SwiftTerm
 import FreeshellKit
 
+/// 带 ⌘ 快捷键的终端视图：⌘T 新会话、⌘W 关闭、⌘1-9 切会话（外接键盘）。
+final class FreeshellTerminalView: TerminalView {
+    var onNewSession: (() -> Void)?
+    var onCloseSession: (() -> Void)?
+    var onSelectSession: ((Int) -> Void)?
+
+    override var keyCommands: [UIKeyCommand]? {
+        var commands = super.keyCommands ?? []
+        commands.append(UIKeyCommand(input: "t", modifierFlags: .command,
+                                     action: #selector(handleNewSession)))
+        commands.append(UIKeyCommand(input: "w", modifierFlags: .command,
+                                     action: #selector(handleCloseSession)))
+        for digit in 1...9 {
+            commands.append(UIKeyCommand(input: String(digit), modifierFlags: .command,
+                                         action: #selector(handleSelectSession(_:))))
+        }
+        return commands
+    }
+
+    @objc private func handleNewSession() { onNewSession?() }
+    @objc private func handleCloseSession() { onCloseSession?() }
+    @objc private func handleSelectSession(_ sender: UIKeyCommand) {
+        if let input = sender.input, let digit = Int(input) {
+            onSelectSession?(digit - 1)
+        }
+    }
+}
+
 /// SwiftTerm 终端视图包装：输出喂入、输入回调、尺寸变化重算（折叠/横竖屏/分屏）。
 struct TerminalRepresentable: UIViewRepresentable {
     var session: TerminalSession
     var theme: TerminalTheme
     var fontSize: Double
+    var fontName: String = ""
+    var cursorShape: String = "block"
+    var cursorBlink: Bool = true
+    /// 输入广播回调（多会话广播开启时由父视图转发到其他会话）。
+    var onBroadcast: (([UInt8]) -> Void)?
+    var onNewSession: (() -> Void)?
+    var onCloseSession: (() -> Void)?
+    var onSelectSession: ((Int) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(session: session) }
 
-    func makeUIView(context: Context) -> TerminalView {
-        let view = TerminalView(frame: .zero)
+    func makeUIView(context: Context) -> FreeshellTerminalView {
+        let view = FreeshellTerminalView(frame: .zero)
         view.terminalDelegate = context.coordinator
-        view.nativeBackgroundColor = theme.background
-        view.nativeForegroundColor = theme.foreground
-        view.caretColor = theme.cursor
-        view.font = UIFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
+        context.coordinator.onBroadcast = onBroadcast
+        applyTheme(to: view, coordinator: context.coordinator, force: true)
+        view.font = terminalFont(size: fontSize)
         view.inputAccessoryView = nil
         context.coordinator.terminalView = view
         session.terminalView = view
@@ -27,26 +62,78 @@ struct TerminalRepresentable: UIViewRepresentable {
         if !session.outputBuffer.isEmpty {
             view.feed(byteArray: ArraySlice(session.outputBuffer))
         }
+        applyCursorStyle(to: view, coordinator: context.coordinator, force: true)
         DispatchQueue.main.async { _ = view.becomeFirstResponder() }
         return view
     }
 
-    func updateUIView(_ view: TerminalView, context: Context) {
-        view.nativeBackgroundColor = theme.background
-        view.nativeForegroundColor = theme.foreground
-        view.caretColor = theme.cursor
-        let font = UIFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
-        if view.font.pointSize != font.pointSize {
+    func updateUIView(_ view: FreeshellTerminalView, context: Context) {
+        context.coordinator.onBroadcast = onBroadcast
+        view.onNewSession = onNewSession
+        view.onCloseSession = onCloseSession
+        view.onSelectSession = onSelectSession
+        applyTheme(to: view, coordinator: context.coordinator, force: false)
+        applyCursorStyle(to: view, coordinator: context.coordinator, force: false)
+        let font = terminalFont(size: fontSize)
+        if view.font.pointSize != font.pointSize || view.font.fontName != font.fontName {
             view.font = font
         }
         if session.terminalView !== view {
             session.terminalView = view
+            session.onOutput = { [weak view] bytes in
+                view?.feed(byteArray: bytes)
+            }
         }
+    }
+
+    private func terminalFont(size: Double) -> UIFont {
+        if !fontName.isEmpty, let font = UIFont(name: fontName, size: CGFloat(size)) {
+            return font
+        }
+        return UIFont.monospacedSystemFont(ofSize: CGFloat(size), weight: .regular)
+    }
+
+    /// 主题真正应用到已打开会话：
+    /// - SwiftTerm iOS 的默认背景由 layer.backgroundColor 绘制，
+    ///   只设 nativeBackgroundColor 不更新 layer（旧版主题不生效根因之一）；
+    /// - installColors 安装 16 色 ANSI 调色板并清属性缓存强制重绘；
+    /// - 光标色与光标内文字色一并设置。仅主题变化时执行，避免冲掉 OSC 配色。
+    private func applyTheme(to view: TerminalView, coordinator: Coordinator, force: Bool) {
+        guard force || coordinator.appliedTheme != theme else { return }
+        coordinator.appliedTheme = theme
+        view.installColors(theme.ansiColors)
+        view.nativeBackgroundColor = theme.background
+        view.nativeForegroundColor = theme.foreground
+        view.backgroundColor = theme.background
+        view.layer.backgroundColor = theme.background.cgColor
+        view.caretColor = theme.cursor
+        view.caretTextColor = theme.background
+        view.setNeedsDisplay()
+    }
+
+    /// 光标形状/闪烁：经 DECSCUSR 本地序列切换（不发往服务器）。
+    private func applyCursorStyle(to view: TerminalView, coordinator: Coordinator, force: Bool) {
+        let key = "\(cursorShape)-\(cursorBlink)"
+        guard force || coordinator.appliedCursorKey != key else { return }
+        coordinator.appliedCursorKey = key
+        let code: Int
+        switch (cursorShape, cursorBlink) {
+        case ("underline", true): code = 3
+        case ("underline", false): code = 4
+        case ("bar", true): code = 5
+        case ("bar", false): code = 6
+        case (_, false): code = 2
+        default: code = 1
+        }
+        view.feed(byteArray: ArraySlice(Array("\u{1B}[\(code) q".utf8)))
     }
 
     final class Coordinator: NSObject, TerminalViewDelegate {
         let session: TerminalSession
         weak var terminalView: TerminalView?
+        var onBroadcast: (([UInt8]) -> Void)?
+        var appliedTheme: TerminalTheme?
+        var appliedCursorKey: String?
         init(session: TerminalSession) { self.session = session }
 
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
@@ -55,9 +142,16 @@ struct TerminalRepresentable: UIViewRepresentable {
         func setTerminalTitle(source: TerminalView, title: String) {
             DispatchQueue.main.async { self.session.title = title }
         }
-        func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+        func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+            // OSC 7 目录联动：会话层扫描器也会上报，这里双保险。
+            if let directory, !directory.isEmpty {
+                DispatchQueue.main.async { self.session.currentDirectory = directory }
+            }
+        }
         func send(source: TerminalView, data: ArraySlice<UInt8>) {
-            session.send(Array(data))
+            let bytes = Array(data)
+            session.send(bytes)
+            onBroadcast?(bytes)
         }
         func scrolled(source: TerminalView, position: Double) {}
         func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
@@ -119,6 +213,7 @@ enum KeyboardBarLayout {
 
 struct TerminalScreen: View {
     @EnvironmentObject var state: AppState
+    @EnvironmentObject var sessions: SessionManager
     @EnvironmentObject var lm: LanguageManager
     @ObservedObject var session: TerminalSession
     /// 在主机详情页内嵌时由父视图提供：切到监控 / 文件分段。独立会话页为 nil，走弹窗。
@@ -139,9 +234,14 @@ struct TerminalScreen: View {
     @State private var showSFTPSheet = false
     @State private var showDeployKey = false
     @State private var toastText: String?
+    @State private var showScrollbackShare = false
+    @State private var showShellIntegrationConfirm = false
 
     var theme: TerminalTheme {
-        TerminalTheme.theme(id: session.host.themeID.isEmpty ? state.settings.defaultThemeID : session.host.themeID)
+        let liveHost = state.host(id: session.host.id) ?? session.host
+        return TerminalTheme.resolved(hostThemeID: liveHost.themeID,
+                                      globalThemeID: state.settings.defaultThemeID,
+                                      custom: state.settings.customThemes)
     }
 
     var body: some View {
@@ -154,7 +254,19 @@ struct TerminalScreen: View {
                 findBar
             }
             ZStack(alignment: .bottom) {
-                TerminalRepresentable(session: session, theme: theme, fontSize: fontSize)
+                TerminalRepresentable(
+                    session: session, theme: theme, fontSize: fontSize,
+                    fontName: state.settings.fontName,
+                    cursorShape: state.settings.cursorShape,
+                    cursorBlink: state.settings.cursorBlink,
+                    onBroadcast: { bytes in sessions.broadcast(bytes, from: session) },
+                    onNewSession: { newSessionSameHost() },
+                    onCloseSession: { Task { await sessions.closeSession(session) } },
+                    onSelectSession: { index in
+                        if sessions.sessions.indices.contains(index) {
+                            sessions.activeSessionID = sessions.sessions[index].id
+                        }
+                    })
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, CGFloat(state.settings.terminalHorizontalPadding))
                     .padding(.bottom, 6)
@@ -196,6 +308,25 @@ struct TerminalScreen: View {
                 Button(action: { showDeployKey = true }) {
                     Label(lm.t("deploykey.title"), systemImage: "key")
                 }
+                Button(action: { showScrollbackShare = true }) {
+                    Label(lm.t("terminal.scrollback.share"), systemImage: "square.and.arrow.up")
+                }
+                Button(action: newSessionSameHost) {
+                    Label(lm.t("terminal.session.new"), systemImage: "plus.rectangle.on.rectangle")
+                }
+                Button(action: toggleSplit) {
+                    Label(lm.t(sessions.splitSessionID == nil
+                                ? "terminal.split.open" : "terminal.split.close"),
+                          systemImage: "rectangle.split.2x1")
+                }
+                Button(action: { sessions.broadcastEnabled.toggle() }) {
+                    Label(lm.t(sessions.broadcastEnabled
+                                ? "terminal.broadcast.off" : "terminal.broadcast.on"),
+                          systemImage: "antenna.radiowaves.left.and.right")
+                }
+                Button(action: { showShellIntegrationConfirm = true }) {
+                    Label(lm.t("terminal.shellintegration"), systemImage: "terminal")
+                }
                 Button(action: dismissKeyboard) {
                     Label(lm.t("terminal.keyboard.dismiss"), systemImage: "keyboard.chevron.compact.down")
                 }
@@ -205,7 +336,7 @@ struct TerminalScreen: View {
         })
         .sheet(isPresented: $showSnippets) {
             SnippetPickerView { command in
-                session.send(text: command + "\n")
+                sendInput(Array((command + "\n").utf8))
                 showSnippets = false
             }
             .environmentObject(state)
@@ -223,7 +354,18 @@ struct TerminalScreen: View {
         }
         .sheet(isPresented: $showSFTPSheet) {
             SessionSFTPSheet(session: session)
-                .environmentObject(lm)
+                .environmentObject(state).environmentObject(lm)
+        }
+        .sheet(isPresented: $showScrollbackShare) {
+            ShareSheet(items: [scrollbackFileURL()])
+        }
+        .alert(isPresented: $showShellIntegrationConfirm) {
+            Alert(title: Text(lm.t("terminal.shellintegration.title")),
+                  message: Text(lm.t("terminal.shellintegration.message")),
+                  primaryButton: .default(Text(lm.t("terminal.shellintegration.install"))) {
+                      sendInput(Array(ShellIntegration.installCommand.utf8))
+                  },
+                  secondaryButton: .cancel(Text(lm.t("common.cancel"))))
         }
         .sheet(isPresented: $showDeployKey) {
             DeployKeyView(host: session.host)
@@ -269,6 +411,27 @@ struct TerminalScreen: View {
                     .font(.caption)
                 }
             }
+            if sessions.broadcastEnabled {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text(lm.tf("terminal.broadcast.warning", sessions.broadcastTargetCount))
+                        .font(.caption.bold())
+                    Spacer()
+                    Button(lm.t("terminal.broadcast.off")) {
+                        sessions.broadcastEnabled = false
+                    }
+                    .font(.caption.bold())
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.red)
+                .cornerRadius(8)
+            }
+            if state.settings.latencyHUDEnabled {
+                Text(latencyHUDText)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundColor(.secondary)
+            }
             if let kind = session.networkNoticeKind {
                 Text(lm.t("terminal.network.changed.\(kind)"))
                     .font(.caption2).foregroundColor(.accentColor)
@@ -290,6 +453,15 @@ struct TerminalScreen: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(Color.secondary.opacity(0.08))
+    }
+
+    /// 延迟打点：本地写耗时 / 回显耗时 / exec RTT 三者分开显示。
+    private var latencyHUDText: String {
+        func fmt(_ value: Double?) -> String {
+            value.map { String(format: "%.0fms", $0) } ?? "--"
+        }
+        return lm.tf("terminal.latency.hud", fmt(session.localWriteMs),
+                     fmt(session.echoMs), fmt(session.latencyMs))
     }
 
     private var statusText: String {
@@ -486,6 +658,13 @@ struct TerminalScreen: View {
         }
     }
 
+    private func scrollbackFileURL() -> URL {
+        let name = "freeshell-scrollback-\(session.hostDisplayName).txt"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        try? session.scrollbackText().write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
     private func showToast(_ text: String) {
         toastText = text
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
@@ -522,13 +701,13 @@ struct TerminalScreen: View {
                         ForEach(KeyboardBarLayout.symbolKeys, id: \.self) { symbol in
                             keyButton(symbol) { sendSymbol(symbol) }
                         }
-                        keyButton("C-c") { session.send([0x03]) }
-                        keyButton("C-d") { session.send([0x04]) }
-                        keyButton("C-z") { session.send([0x1a]) }
-                        keyButton("C-l") { session.send([0x0c]) }
+                        keyButton("C-c") { sendInput([0x03]) }
+                        keyButton("C-d") { sendInput([0x04]) }
+                        keyButton("C-z") { sendInput([0x1a]) }
+                        keyButton("C-l") { sendInput([0x0c]) }
                         keyButton(lm.t("terminal.paste")) {
                             if let text = UIPasteboard.general.string {
-                                session.send(text: text)
+                                sendInput(Array(text.utf8))
                             }
                         }
                         // 给渐隐提示留出滚动余量，最后一键也能完整露出。
@@ -567,7 +746,7 @@ struct TerminalScreen: View {
                 sendModified(Array(arrowSequence(id).utf8))
             }
         default:
-            keyButton(KeyboardBarLayout.label(for: id), flexible: true) {
+            keyButton(KeyboardBarLayout.label(for: id), flexible: true, pressDown: true) {
                 sendModified(coreSequence(id))
             }
         }
@@ -623,23 +802,70 @@ struct TerminalScreen: View {
             out = [0x1b] + out
             setAlt(false)
         }
-        session.send(out)
+        sendInput(out)
     }
 
-    private func keyButton(_ label: String, flexible: Bool = false,
-                           action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 12.5, weight: .medium, design: .monospaced))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .padding(.horizontal, flexible ? 2 : 9)
-                .padding(.vertical, 7)
-                .frame(maxWidth: flexible ? .infinity : nil)
-                .background(Color.secondary.opacity(0.15))
-                .cornerRadius(7)
+    /// 统一输入入口：经 TerminalView.send 触发 SwiftTerm 立即显示窗口
+    /// （消除 150ms 窗口外回显被帧率节流延迟），delegate 再转发到会话串行队列。
+    private func sendInput(_ bytes: [UInt8]) {
+        if let view = session.terminalView {
+            view.send(data: ArraySlice(bytes))
+        } else {
+            session.send(bytes)
+            sessions.broadcast(bytes, from: session)
         }
-        .buttonStyle(PlainButtonStyle())
+    }
+
+    private func newSessionSameHost() {
+        let host = state.host(id: session.host.id) ?? session.host
+        Task { _ = try? await sessions.openSession(host: host, state: state) }
+    }
+
+    /// 分屏开关：选另一个已连接会话并排显示；没有第二个会话时先新建同主机会话。
+    private func toggleSplit() {
+        if sessions.splitSessionID != nil {
+            sessions.splitSessionID = nil
+            return
+        }
+        if let other = sessions.sessions.first(where: { $0.id != session.id }) {
+            sessions.splitSessionID = other.id
+            sessions.activeSessionID = session.id
+        } else {
+            let host = state.host(id: session.host.id) ?? session.host
+            Task {
+                if let created = try? await sessions.openSession(
+                    host: host, state: state, activate: false) {
+                    await MainActor.run {
+                        sessions.splitSessionID = created.id
+                        sessions.activeSessionID = session.id
+                    }
+                }
+            }
+        }
+    }
+
+    /// 键盘条按键。核心行 pressDown=true 按下即发（消除松开触发的体感延迟）；
+    /// 符号行在横向滚动区内保持松开触发，避免滚动时误发。
+    @ViewBuilder
+    private func keyButton(_ label: String, flexible: Bool = false,
+                           pressDown: Bool = false,
+                           action: @escaping () -> Void) -> some View {
+        let content = Text(label)
+            .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, flexible ? 2 : 9)
+            .padding(.vertical, 7)
+            .frame(maxWidth: flexible ? .infinity : nil)
+            .background(Color.secondary.opacity(0.15))
+            .cornerRadius(7)
+            .contentShape(Rectangle())
+        if pressDown {
+            PressDownKey(content: content, action: action)
+        } else {
+            Button(action: action) { content }
+                .buttonStyle(PlainButtonStyle())
+        }
     }
 
     private func toggleButton(_ label: String, active: Bool, action: @escaping () -> Void) -> some View {
@@ -656,6 +882,27 @@ struct TerminalScreen: View {
                 .cornerRadius(7)
         }
         .buttonStyle(PlainButtonStyle())
+    }
+}
+
+/// 按下即触发按键：touch-down 立即执行，不等松开。
+struct PressDownKey<Content: View>: View {
+    var content: Content
+    var action: () -> Void
+    @State private var pressed = false
+
+    var body: some View {
+        content
+            .opacity(pressed ? 0.55 : 1)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        guard !pressed else { return }
+                        pressed = true
+                        action()
+                    }
+                    .onEnded { _ in pressed = false }
+            )
     }
 }
 
@@ -724,6 +971,7 @@ struct SessionMonitorSheet: View {
 
 /// 独立会话页的 SFTP 弹窗。
 struct SessionSFTPSheet: View {
+    @EnvironmentObject var state: AppState
     @EnvironmentObject var lm: LanguageManager
     @ObservedObject var session: TerminalSession
     @StateObject private var sftp = SFTPService()
@@ -731,7 +979,8 @@ struct SessionSFTPSheet: View {
 
     var body: some View {
         NavigationView {
-            SFTPView(service: sftp)
+            SFTPView(service: sftp, hostID: session.host.id)
+                .environmentObject(state)
                 .navigationBarTitle(lm.t("detail.files"), displayMode: .inline)
                 .navigationBarItems(trailing: Button(lm.t("common.close")) {
                     presentationMode.wrappedValue.dismiss()
@@ -739,7 +988,7 @@ struct SessionSFTPSheet: View {
         }
         .onAppear {
             if let connection = session.connection {
-                Task { await sftp.attach(connection: connection) }
+                Task { await sftp.attach(connection: connection, initialPath: session.currentDirectory) }
             }
         }
     }

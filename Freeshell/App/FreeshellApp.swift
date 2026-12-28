@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import LocalAuthentication
 import CryptoKit
+import FreeshellKit
 
 @main
 struct FreeshellApp: App {
@@ -35,6 +36,14 @@ struct FreeshellApp: App {
             .onAppear {
                 L10n.manager = languageManager
                 languageManager.language = state.settings.language
+                // 小组件语言跟随 App 内选择（App Group 共享）。
+                SharedSettings.setLanguage(state.settings.language)
+                FontImporter.registerSavedFonts()
+                SigningExpiry.notifyIfNeeded(settings: state.settings)
+                if state.settings.autoCheckUpdatesEnabled {
+                    checkUpdatesInBackground()
+                }
+                consumePendingAction()
                 if !state.settings.appLockEnabled { unlocked = true }
             }
             .onOpenURL { url in
@@ -50,11 +59,34 @@ struct FreeshellApp: App {
                     scheduleClipboardClear()
                 case .active:
                     showPrivacyCover = false
+                    consumePendingAction()
                 @unknown default:
                     break
                 }
             }
         }
+    }
+
+    /// 自动查更新（默认关）：发现新版发本地通知，同版本只提醒一次。
+    private func checkUpdatesInBackground() {
+        Task {
+            guard let release = try? await UpdateChecker.check() else { return }
+            let key = "freeshell.notifiedUpdateVersion"
+            guard UserDefaults.standard.string(forKey: key) != release.version
+            else { return }
+            UserDefaults.standard.set(release.version, forKey: key)
+            Notify.post(title: L10n.t("update.available.title"),
+                        body: L10n.tf("update.available.body", release.version),
+                        identifier: "freeshell-update-\(release.version)")
+        }
+    }
+
+    /// 快捷指令/控制中心待执行动作：连接指定主机（可带命令）。
+    private func consumePendingAction() {
+        guard let action = SharedSettings.consumePendingAction(),
+              let uuid = UUID(uuidString: action.hostID) else { return }
+        state.pendingCommand = action.command
+        state.pendingDeepLinkHostID = uuid
     }
 
     private func handleDeepLink(_ url: URL) {
@@ -128,50 +160,160 @@ struct SessionsView: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var sessions: SessionManager
     @EnvironmentObject var lm: LanguageManager
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         NavigationView {
             Group {
-                if sessions.sessions.isEmpty {
+                if let primary = sessions.session(id: sessions.activeSessionID),
+                   let secondary = sessions.session(id: sessions.splitSessionID),
+                   primary.id != secondary.id {
+                    splitView(primary: primary, secondary: secondary)
+                } else if sessions.sessions.isEmpty {
                     EmptyStateView(icon: "terminal",
                                    title: lm.t("sessions.empty.title"),
                                    message: lm.t("sessions.empty.message"))
                 } else {
-                    List {
-                        ForEach(sessions.sessions) { session in
-                            NavigationLink(destination: TerminalScreen(session: session)
-                                            .environmentObject(state)
-                                            .environmentObject(lm)) {
-                                HStack(spacing: 10) {
-                                    Circle()
-                                        .fill(session.state == .connected ? Color.green : Color.orange)
-                                        .frame(width: 9, height: 9)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(session.host.name.isEmpty ? session.host.hostname : session.host.name)
-                                        Text(session.title).font(.caption).foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    if session.state == .connected, let ms = session.latencyMs {
-                                        Text("\(Int(ms.rounded())) ms")
-                                            .font(.caption2).foregroundColor(.secondary)
-                                    }
-                                }
-                            }
-                        }
-                        .onDelete { offsets in
-                            for index in offsets {
-                                let session = sessions.sessions[index]
-                                Task { await sessions.closeSession(session) }
-                            }
-                        }
-                    }
-                    .listStyle(InsetGroupedListStyle())
+                    sessionList
                 }
             }
             .navigationBarTitle(lm.t("tab.sessions"))
+            .navigationBarItems(trailing: broadcastToggle)
         }
         .navigationViewStyle(StackNavigationViewStyle())
+    }
+
+    /// 广播开关（醒目标识防误发）：开启时红色高亮并显示目标数。
+    @ViewBuilder
+    private var broadcastToggle: some View {
+        if sessions.sessions.count > 1 {
+            Button(action: { sessions.broadcastEnabled.toggle() }) {
+                HStack(spacing: 4) {
+                    Image(systemName: "antenna.radiowaves.left.and.right")
+                    if sessions.broadcastEnabled {
+                        Text(lm.tf("terminal.broadcast.warning",
+                                   sessions.broadcastTargetCount))
+                            .font(.caption.bold())
+                    }
+                }
+                .foregroundColor(sessions.broadcastEnabled ? .red : .accentColor)
+            }
+        }
+    }
+
+    /// 分屏双会话：宽屏左右并排，窄屏上下堆叠（Duo 折叠/展开自适应）。
+    @ViewBuilder
+    private func splitView(primary: TerminalSession,
+                           secondary: TerminalSession) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(lm.t("terminal.split.title")).font(.caption.bold())
+                Spacer()
+                Button(lm.t("terminal.split.swap")) {
+                    let old = sessions.activeSessionID
+                    sessions.activeSessionID = sessions.splitSessionID
+                    sessions.splitSessionID = old
+                }
+                .font(.caption)
+                Button(lm.t("terminal.split.close")) {
+                    sessions.splitSessionID = nil
+                }
+                .font(.caption)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(Color.secondary.opacity(0.1))
+            if sizeClass == .regular {
+                HStack(spacing: 1) {
+                    TerminalScreen(session: primary)
+                        .environmentObject(state).environmentObject(sessions)
+                        .environmentObject(lm)
+                    Divider()
+                    TerminalScreen(session: secondary)
+                        .environmentObject(state).environmentObject(sessions)
+                        .environmentObject(lm)
+                }
+            } else {
+                VStack(spacing: 1) {
+                    TerminalScreen(session: primary)
+                        .environmentObject(state).environmentObject(sessions)
+                        .environmentObject(lm)
+                    Divider()
+                    TerminalScreen(session: secondary)
+                        .environmentObject(state).environmentObject(sessions)
+                        .environmentObject(lm)
+                }
+            }
+        }
+    }
+
+    private var sessionList: some View {
+        List {
+            if sessions.broadcastEnabled {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text(lm.tf("terminal.broadcast.warning",
+                               sessions.broadcastTargetCount))
+                        .font(.caption.bold())
+                }
+                .foregroundColor(.red)
+            }
+            ForEach(sessions.sessions) { session in
+                NavigationLink(destination: TerminalScreen(session: session)
+                                .environmentObject(state)
+                                .environmentObject(sessions)
+                                .environmentObject(lm)) {
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(session.state == .connected ? Color.green : Color.orange)
+                            .frame(width: 9, height: 9)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(session.host.name.isEmpty
+                                 ? session.host.hostname : session.host.name)
+                            Text(session.title).font(.caption)
+                                .foregroundColor(.secondary).lineLimit(1)
+                            if let directory = session.currentDirectory {
+                                Text(directory).font(.caption2)
+                                    .foregroundColor(.secondary).lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        if sessions.splitSessionID == session.id {
+                            Image(systemName: "rectangle.split.2x1")
+                                .foregroundColor(.accentColor)
+                        }
+                        if session.state == .connected, let ms = session.latencyMs {
+                            Text("\(Int(ms.rounded())) ms")
+                                .font(.caption2).foregroundColor(.secondary)
+                        }
+                    }
+                }
+                .contextMenu {
+                    Button(action: {
+                        sessions.activeSessionID = session.id
+                        if let other = sessions.sessions.first(where: {
+                            $0.id != session.id
+                        }) {
+                            sessions.splitSessionID = other.id
+                        }
+                    }) {
+                        Label(lm.t("terminal.split.open"),
+                              systemImage: "rectangle.split.2x1")
+                    }
+                    Button(action: {
+                        Task { await sessions.closeSession(session) }
+                    }) {
+                        Label(lm.t("terminal.session.close"), systemImage: "xmark.circle")
+                    }
+                }
+            }
+            .onDelete { offsets in
+                for index in offsets {
+                    let session = sessions.sessions[index]
+                    Task { await sessions.closeSession(session) }
+                }
+            }
+        }
+        .listStyle(InsetGroupedListStyle())
     }
 }
 

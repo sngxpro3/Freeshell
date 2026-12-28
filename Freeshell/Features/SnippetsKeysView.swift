@@ -12,6 +12,9 @@ struct SnippetsView: View {
     @State private var batchSnippet: Snippet?
     @State private var batchResults: [(String, String)] = []
     @State private var batchRunning = false
+    @State private var batchHostIDs: Set<UUID> = []
+    @State private var batchVariables: [String: String] = [:]
+    @State private var batchDangerConfirm = false
 
     var body: some View {
         NavigationView {
@@ -31,7 +34,7 @@ struct SnippetsView: View {
                         Button(action: { editing = snippet }) {
                             Label(lm.t("common.edit"), systemImage: "pencil")
                         }
-                        Button(action: { batchSnippet = snippet; runBatch(snippet) }) {
+                        Button(action: { prepareBatch(snippet) }) {
                             Label(lm.t("snippets.batch"), systemImage: "square.stack.3d.up")
                         }
                         Button(action: {
@@ -60,33 +63,130 @@ struct SnippetsView: View {
             }
             .sheet(item: $batchSnippet) { snippet in
                 NavigationView {
-                    List {
-                        if batchRunning {
-                            HStack { ProgressView(); Text(lm.t("snippets.batch.running")) }
+                    Form {
+                        Section(header: Text(lm.t("snippets.batch.hosts"))) {
+                            ForEach(state.hosts) { host in
+                                HStack {
+                                    Image(systemName: batchHostIDs.contains(host.id)
+                                          ? "checkmark.circle.fill" : "circle")
+                                        .foregroundColor(.accentColor)
+                                    Text(host.name.isEmpty ? host.hostname : host.name)
+                                    Spacer()
+                                    Text(host.hostname).font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if batchHostIDs.contains(host.id) {
+                                        batchHostIDs.remove(host.id)
+                                    } else {
+                                        batchHostIDs.insert(host.id)
+                                    }
+                                }
+                            }
                         }
-                        ForEach(batchResults, id: \.0) { result in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(result.0).font(.headline)
-                                Text(result.1).font(.system(.caption, design: .monospaced))
+                        let variables = DefaultSnippetEngine().variables(in: snippet.command)
+                        if !variables.isEmpty {
+                            Section(header: Text(lm.t("snippets.batch.variables"))) {
+                                ForEach(variables, id: \.self) { name in
+                                    HStack {
+                                        Text(name)
+                                        TextField(name, text: Binding(
+                                            get: { batchVariables[name] ?? "" },
+                                            set: { batchVariables[name] = $0 }))
+                                            .autocapitalization(.none)
+                                            .disableAutocorrection(true)
+                                    }
+                                }
+                            }
+                        }
+                        Section(header: Text(lm.t("snippets.batch.preview"))) {
+                            Text(renderedBatchCommand(snippet))
+                                .font(.system(.caption, design: .monospaced))
+                            if isDangerous(renderedBatchCommand(snippet)) {
+                                Label(lm.t("snippets.batch.danger"),
+                                      systemImage: "exclamationmark.triangle.fill")
+                                    .foregroundColor(.red)
+                                    .font(.caption)
+                            }
+                        }
+                        Section {
+                            Button(action: {
+                                if isDangerous(renderedBatchCommand(snippet)) {
+                                    batchDangerConfirm = true
+                                } else {
+                                    runBatch(snippet)
+                                }
+                            }) {
+                                HStack {
+                                    if batchRunning { ProgressView() }
+                                    Text(lm.tf("snippets.batch.run", batchHostIDs.count))
+                                }
+                            }
+                            .disabled(batchHostIDs.isEmpty || batchRunning)
+                        }
+                        if !batchResults.isEmpty {
+                            Section(header: Text(lm.t("snippets.batch.results"))) {
+                                ForEach(batchResults, id: \.0) { result in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(result.0).font(.headline)
+                                        Text(result.1)
+                                            .font(.system(.caption, design: .monospaced))
+                                    }
+                                }
                             }
                         }
                     }
                     .navigationBarTitle(snippet.name, displayMode: .inline)
-                    .navigationBarItems(trailing: Button(lm.t("common.close")) { batchSnippet = nil })
+                    .navigationBarItems(trailing: Button(lm.t("common.close")) {
+                        batchSnippet = nil
+                    })
+                    .alert(isPresented: $batchDangerConfirm) {
+                        Alert(title: Text(lm.t("common.danger.confirm.title")),
+                              message: Text(lm.tf("snippets.batch.danger.confirm",
+                                                   batchHostIDs.count)),
+                              primaryButton: .destructive(Text(lm.t("common.confirm"))) {
+                                  runBatch(snippet)
+                              },
+                              secondaryButton: .cancel(Text(lm.t("common.cancel"))))
+                    }
                 }
             }
         }
         .navigationViewStyle(StackNavigationViewStyle())
     }
 
+    private func prepareBatch(_ snippet: Snippet) {
+        batchResults = []
+        batchHostIDs = Set(state.hosts.map { $0.id })
+        batchVariables = Dictionary(uniqueKeysWithValues:
+            DefaultSnippetEngine().variables(in: snippet.command).map { ($0, "") })
+        batchSnippet = snippet
+    }
+
+    private func renderedBatchCommand(_ snippet: Snippet) -> String {
+        DefaultSnippetEngine().render(snippet.command, values: batchVariables)
+    }
+
+    /// 危险命令启发式：批量执行前必须二次确认。
+    private func isDangerous(_ command: String) -> Bool {
+        let lower = command.lowercased()
+        let patterns = ["rm -rf", "rm -fr", "mkfs", "dd if=", "shutdown", "reboot",
+                        "poweroff", "halt", "kill -9", "chmod -r 777",
+                        "> /dev/", ":(){", "wipefs", "fdisk", "parted"]
+        return patterns.contains { lower.contains($0) }
+    }
+
     private func runBatch(_ snippet: Snippet) {
         batchResults = []
         batchRunning = true
+        let command = renderedBatchCommand(snippet)
+        let targets = state.hosts.filter { batchHostIDs.contains($0.id) }
         Task {
-            for host in state.hosts {
+            for host in targets {
                 do {
                     let connection = try await SSHConnector.connect(host: host, state: state)
-                    let output = try await connection.exec(snippet.command)
+                    let output = try await connection.exec(command)
                     await connection.close()
                     await MainActor.run {
                         batchResults.append((host.name.isEmpty ? host.hostname : host.name, output))
@@ -330,9 +430,21 @@ struct KeysView: View {
         } else if (try? P256.Signing.PrivateKey(pemRepresentation: pem)) != nil {
             kind = "ecdsa"
         }
+        // ECDSA OpenSSH 格式：Citadel 暂不能用于认证，但可提取公钥先导入展示，
+        // 认证时给出明确不支持提示（见 CredentialResolver）。
+        if kind == nil,
+           let line = PrivateKeyPublicExtractor.publicKeyLine(fromPrivateKeyText: pem),
+           line.hasPrefix("ecdsa-") {
+            kind = "ecdsa"
+            publicKey = line
+        }
         guard let kind else {
             alertText = lm.t("keys.import.invalid")
             return
+        }
+        if publicKey.isEmpty {
+            publicKey = PrivateKeyPublicExtractor.publicKeyLine(
+                fromPrivateKeyText: pem) ?? ""
         }
         let profile = KeyProfile(name: importName.isEmpty ? kind.uppercased() : importName,
                                  kind: kind, publicKey: publicKey,

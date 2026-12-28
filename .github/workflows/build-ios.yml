@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Publish Release v1.0.2 with IPA + SHA256"
+        description: "Publish Release v1.0.3 with IPA + SHA256"
         type: boolean
         default: false
   push:
@@ -48,6 +48,9 @@ jobs:
 
       - name: Install XcodeGen
         run: brew install xcodegen
+
+      - name: Run FreeshellKit unit tests
+        run: swift test --package-path Packages/FreeshellKit
 
       - name: Generate project
         run: xcodegen generate
@@ -108,16 +111,16 @@ jobs:
             dist/Freeshell.ipa.sha256
           if-no-files-found: error
 
-      - name: Publish Release v1.0.2
+      - name: Publish Release v1.0.3
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && matrix.runner == 'macos-26' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0.2 >/dev/null 2>&1; then
-            echo "Release v1.0.2 exists, uploading assets with --clobber"
-            gh release upload v1.0.2 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 --clobber
+          if gh release view v1.0.3 >/dev/null 2>&1; then
+            echo "Release v1.0.3 exists, uploading assets with --clobber"
+            gh release upload v1.0.3 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 --clobber
           else
-            gh release create v1.0.2 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 \
-              --title "Freeshell v1.0.2" \
-              --notes "v1.0.2：终端体验（MOTD 折叠、键盘条双行/符号行/Ctrl 粘滞/长按连发/顺序自定义、捏合+滑杆字号按主机记住、查找回滚/复制整行/监控与 SFTP 直达）、连接可靠性（延迟显示、重连倒计时可取消、网络切换自动恢复、iOS 16.1+ Live Activity、断开通知、一键部署公钥）、13 条预置命令片段。键盘交互式 2FA 受 Citadel 0.9.2/swift-nio-ssh 0.3.2 限制暂不支持（UI 已明确标注）。未签名 IPA，需自行签名安装。最低 iOS 14.0。v1.0.2: terminal UX, connection reliability, preset snippets. Keyboard-interactive 2FA not supported yet (library limitation, labeled in UI). Unsigned IPA — sign it yourself. Minimum iOS 14.0. 详见 README 更新日志 / See README changelog."
+            gh release create v1.0.3 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 \
+              --title "Freeshell v1.0.3" \
+              --notes "v1.0.3：终端主题修复（跟随全局/每主机优先/ANSI 调色板/已打开会话即时生效）、输入延迟优化（send 入口统一、保序直发、环形缓冲、延迟打点、实验性预测回显默认关）、命令完成通知（BEL/OSC 133 可选 Shell 集成）、OSC 7 目录联动 SFTP、主机左滑与最近置顶、分屏双会话与广播防误发、回滚保存、字体与 iTerm 配色导入、光标样式、SFTP 收藏/批量/预览/断点续传/冲突检测、脱敏二维码分享、同步冲突界面与版本历史、签名到期提醒、App 内查更新、快捷指令参数化与控制中心组件、监控曲线与阈值告警、脱敏诊断导出、省电模式。2FA/远程转发/Agent 转发/Mosh 受依赖限制暂不支持，UI 已明确标注。未签名 IPA，需自行签名。最低 iOS 14.0。v1.0.3: theme fix, input latency, command notifications, OSC 7, split/broadcast, font & color import, SFTP upgrades, QR sharing, sync conflicts/history, signing expiry, update check, parameterized shortcuts, monitor alerts, diagnostics, power saving. 2FA/-R/agent forwarding/Mosh not supported yet (library limits, labeled in UI). Unsigned IPA. Minimum iOS 14.0. 详见 README 更新日志 / See README changelog."
           fi

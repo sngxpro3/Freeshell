@@ -25,6 +25,32 @@ struct AppSettings: Codable, Equatable {
     var liveActivityEnabled: Bool = true
     /// 会话意外断开时发本地通知，默认开。
     var disconnectNotifyEnabled: Bool = true
+    /// 导入的自定义终端主题（iTerm2 配色等），与内置主题共用结构。
+    var customThemes: [TerminalThemePalette] = []
+    /// 光标形状 block / bar / underline 与是否闪烁。
+    var cursorShape: String = "block"
+    var cursorBlink: Bool = true
+    /// 导入字体名（空表示系统等宽字体）。
+    var fontName: String = ""
+    /// 实验性预测回显，默认关；密码输入与 alternate screen 时硬禁用。
+    var predictiveEchoEnabled: Bool = false
+    /// 命令完成通知（BEL / OSC 133），默认开。
+    var commandNotifyEnabled: Bool = true
+    /// 延迟打点显示（本地处理 vs 网络 RTT 采样），默认关。
+    var latencyHUDEnabled: Bool = false
+    /// 监控告警（CPU / 磁盘阈值），默认开。
+    var monitorAlertsEnabled: Bool = true
+    var monitorCPUAlertPercent: Double = 90
+    var monitorDiskAlertPercent: Double = 90
+    /// 省电模式：降低监控采样、关闭保活加密流量、减少动画。
+    var powerSavingEnabled: Bool = false
+    /// 主机列表最近连接置顶。
+    var hostsRecentFirst: Bool = true
+    /// 自动检查更新（GitHub Release），默认关，手动检查始终可用。
+    var autoCheckUpdatesEnabled: Bool = false
+    /// 签名有效期天数（免费证书 7 天 / 开发者证书 365 天），用于到期提醒估算。
+    var signingValidityDays: Int = 7
+    var signingNotifyEnabled: Bool = true
 
     init() {}
 
@@ -48,7 +74,32 @@ struct AppSettings: Codable, Equatable {
         keyboardBarOrder = try c.decodeIfPresent([String].self, forKey: .keyboardBarOrder) ?? []
         liveActivityEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveActivityEnabled) ?? true
         disconnectNotifyEnabled = try c.decodeIfPresent(Bool.self, forKey: .disconnectNotifyEnabled) ?? true
+        customThemes = try c.decodeIfPresent([TerminalThemePalette].self, forKey: .customThemes) ?? []
+        cursorShape = try c.decodeIfPresent(String.self, forKey: .cursorShape) ?? "block"
+        cursorBlink = try c.decodeIfPresent(Bool.self, forKey: .cursorBlink) ?? true
+        fontName = try c.decodeIfPresent(String.self, forKey: .fontName) ?? ""
+        predictiveEchoEnabled = try c.decodeIfPresent(Bool.self, forKey: .predictiveEchoEnabled) ?? false
+        commandNotifyEnabled = try c.decodeIfPresent(Bool.self, forKey: .commandNotifyEnabled) ?? true
+        latencyHUDEnabled = try c.decodeIfPresent(Bool.self, forKey: .latencyHUDEnabled) ?? false
+        monitorAlertsEnabled = try c.decodeIfPresent(Bool.self, forKey: .monitorAlertsEnabled) ?? true
+        monitorCPUAlertPercent = try c.decodeIfPresent(Double.self, forKey: .monitorCPUAlertPercent) ?? 90
+        monitorDiskAlertPercent = try c.decodeIfPresent(Double.self, forKey: .monitorDiskAlertPercent) ?? 90
+        powerSavingEnabled = try c.decodeIfPresent(Bool.self, forKey: .powerSavingEnabled) ?? false
+        hostsRecentFirst = try c.decodeIfPresent(Bool.self, forKey: .hostsRecentFirst) ?? true
+        autoCheckUpdatesEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdatesEnabled) ?? false
+        signingValidityDays = try c.decodeIfPresent(Int.self, forKey: .signingValidityDays) ?? 7
+        signingNotifyEnabled = try c.decodeIfPresent(Bool.self, forKey: .signingNotifyEnabled) ?? true
     }
+}
+
+/// 配置版本历史快照（同步/导入前自动留档，可回滚）。不含凭据本体。
+struct ConfigSnapshot: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var date: Date = Date()
+    /// 来源：manual / sync-download / import / qr-import
+    var source: String = "manual"
+    /// 脱敏后的配置 JSON（主机/身份/片段/设置，不含密码与私钥）。
+    var payload: String = ""
 }
 
 struct AppData: Codable {
@@ -58,6 +109,38 @@ struct AppData: Codable {
     var snippets: [Snippet] = []
     var knownHosts: [KnownHost] = []
     var settings: AppSettings = AppSettings()
+    /// SFTP 目录收藏：hostID 字符串 -> 路径列表。
+    var sftpFavorites: [String: [String]] = [:]
+    /// 配置版本历史（最多保留 10 份）。
+    var configHistory: [ConfigSnapshot] = []
+
+    init() {}
+
+    init(hosts: [HostProfile], identities: [IdentityProfile], keys: [KeyProfile],
+         snippets: [Snippet], knownHosts: [KnownHost], settings: AppSettings,
+         sftpFavorites: [String: [String]] = [:], configHistory: [ConfigSnapshot] = []) {
+        self.hosts = hosts
+        self.identities = identities
+        self.keys = keys
+        self.snippets = snippets
+        self.knownHosts = knownHosts
+        self.settings = settings
+        self.sftpFavorites = sftpFavorites
+        self.configHistory = configHistory
+    }
+
+    // 自定义解码：旧版本 JSON 缺少新字段时回退默认值。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hosts = try c.decodeIfPresent([HostProfile].self, forKey: .hosts) ?? []
+        identities = try c.decodeIfPresent([IdentityProfile].self, forKey: .identities) ?? []
+        keys = try c.decodeIfPresent([KeyProfile].self, forKey: .keys) ?? []
+        snippets = try c.decodeIfPresent([Snippet].self, forKey: .snippets) ?? []
+        knownHosts = try c.decodeIfPresent([KnownHost].self, forKey: .knownHosts) ?? []
+        settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
+        sftpFavorites = try c.decodeIfPresent([String: [String]].self, forKey: .sftpFavorites) ?? [:]
+        configHistory = try c.decodeIfPresent([ConfigSnapshot].self, forKey: .configHistory) ?? []
+    }
 }
 
 /// 全局状态：主机/身份/密钥元数据/片段/已知主机指纹/设置。
@@ -70,6 +153,10 @@ final class AppState: ObservableObject {
     @Published var knownHosts: [KnownHost] = []
     @Published var settings = AppSettings()
     @Published var pendingDeepLinkHostID: UUID?
+    /// 快捷指令待发送命令（连接成功后发送一次）。
+    var pendingCommand: String?
+    @Published var sftpFavorites: [String: [String]] = [:]
+    @Published var configHistory: [ConfigSnapshot] = []
 
     private var dataURL: URL {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -130,18 +217,41 @@ final class AppState: ObservableObject {
 
     func load() {
         guard let data = try? Data(contentsOf: dataURL),
-              let decoded = try? JSONDecoder().decode(AppData.self, from: data) else { return }
+              let decoded = try? JSONDecoder().decode(AppData.self, from: data) else {
+            // 全新安装没有旧数据需要迁移，直接标记，避免日后误迁显式选择。
+            UserDefaults.standard.set(true, forKey: "freeshell.themeFollowGlobalMigrated.v1")
+            return
+        }
         hosts = decoded.hosts
         identities = decoded.identities
         keys = decoded.keys
         snippets = decoded.snippets
         knownHosts = decoded.knownHosts
         settings = decoded.settings
+        sftpFavorites = decoded.sftpFavorites
+        configHistory = decoded.configHistory
+        migrateHostThemesIfNeeded()
+    }
+
+    /// 主题迁移（一次性）：旧版主机编辑强制把 themeID 写成 "midnight"，
+    /// 导致全局主题对所有主机不生效。把这类强制默认值改回空（跟随全局）；
+    /// 迁移后用户再显式选午夜不会被重复迁移（UserDefaults 标记）。
+    private func migrateHostThemesIfNeeded() {
+        let key = "freeshell.themeFollowGlobalMigrated.v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        var changed = false
+        for idx in hosts.indices where hosts[idx].themeID == "midnight" {
+            hosts[idx].themeID = ""
+            changed = true
+        }
+        if changed { save() }
     }
 
     func save() {
         let data = AppData(hosts: hosts, identities: identities, keys: keys,
-                           snippets: snippets, knownHosts: knownHosts, settings: settings)
+                           snippets: snippets, knownHosts: knownHosts, settings: settings,
+                           sftpFavorites: sftpFavorites, configHistory: configHistory)
         guard let encoded = try? JSONEncoder().encode(data) else { return }
         let tmp = dataURL.appendingPathExtension("tmp")
         try? encoded.write(to: tmp, options: .atomic)

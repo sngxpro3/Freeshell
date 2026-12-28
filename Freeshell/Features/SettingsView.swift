@@ -5,6 +5,7 @@ import FreeshellKit
 
 struct SettingsView: View {
     @EnvironmentObject var state: AppState
+    @EnvironmentObject var sessions: SessionManager
     @EnvironmentObject var lm: LanguageManager
     @State private var showKeys = false
     @State private var exportPassword = ""
@@ -20,6 +21,16 @@ struct SettingsView: View {
     @State private var syncPassword = ""
     @State private var syncBusy = false
     @State private var newPIN = ""
+    @State private var showThemePicker = false
+    @State private var showFontPicker = false
+    @State private var showQRShare = false
+    @State private var showQRScan = false
+    @State private var qrHostID: UUID?
+    @State private var pendingBundle: ExportBundle?
+    @State private var pendingConflicts: [SyncConflict] = []
+    @State private var conflictResolutions: [UUID: Bool] = [:]
+    @State private var updateInfo: UpdateChecker.ReleaseInfo?
+    @State private var checkingUpdate = false
 
     var body: some View {
         NavigationView {
@@ -31,6 +42,7 @@ struct SettingsView: View {
                             state.settings.language = value
                             state.save()
                             lm.language = value
+                            SharedSettings.setLanguage(value)
                         })) {
                         Text(lm.t("settings.language.system")).tag("system")
                         Text("简体中文").tag("zh-Hans")
@@ -70,8 +82,8 @@ struct SettingsView: View {
                     Picker(lm.t("settings.theme"), selection: Binding(
                         get: { state.settings.defaultThemeID },
                         set: { state.settings.defaultThemeID = $0; state.save() })) {
-                        ForEach(TerminalTheme.all) { theme in
-                            Text(lm.t(theme.nameKey)).tag(theme.id)
+                        ForEach(TerminalTheme.all(custom: state.settings.customThemes)) { theme in
+                            Text(theme.label(lm)).tag(theme.id)
                         }
                     }
                     Stepper(value: Binding(
@@ -106,12 +118,97 @@ struct SettingsView: View {
                                     .environmentObject(state).environmentObject(lm)) {
                         Label(lm.t("settings.keyboardbar.order"), systemImage: "keyboard")
                     }
+                    Picker(lm.t("settings.cursor.shape"), selection: Binding(
+                        get: { state.settings.cursorShape },
+                        set: { state.settings.cursorShape = $0; state.save() })) {
+                        Text(lm.t("settings.cursor.block")).tag("block")
+                        Text(lm.t("settings.cursor.bar")).tag("bar")
+                        Text(lm.t("settings.cursor.underline")).tag("underline")
+                    }
+                    Toggle(lm.t("settings.cursor.blink"), isOn: Binding(
+                        get: { state.settings.cursorBlink },
+                        set: { state.settings.cursorBlink = $0; state.save() }))
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(lm.t("settings.font.import"))
+                            Text(state.settings.fontName.isEmpty
+                                 ? lm.t("settings.font.system")
+                                 : state.settings.fontName)
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        if !state.settings.fontName.isEmpty {
+                            Button(lm.t("settings.font.reset")) {
+                                state.settings.fontName = ""
+                                state.save()
+                            }
+                            .font(.caption)
+                        }
+                        Button(lm.t("settings.import.do")) { showFontPicker = true }
+                    }
+                    Button(action: { showThemePicker = true }) {
+                        Label(lm.t("settings.theme.import"), systemImage: "paintpalette")
+                    }
+                    if !state.settings.customThemes.isEmpty {
+                        ForEach(state.settings.customThemes) { theme in
+                            HStack {
+                                Text(theme.name).lineLimit(1)
+                                Spacer()
+                                Button(action: { deleteCustomTheme(theme) }) {
+                                    Image(systemName: "trash").foregroundColor(.red)
+                                }
+                            }
+                        }
+                    }
+                    Toggle(lm.t("settings.predictive.echo"), isOn: Binding(
+                        get: { state.settings.predictiveEchoEnabled },
+                        set: { state.settings.predictiveEchoEnabled = $0; state.save() }))
+                    Text(lm.t("settings.predictive.echo.note"))
+                        .font(.caption).foregroundColor(.secondary)
+                    Toggle(lm.t("settings.latency.hud"), isOn: Binding(
+                        get: { state.settings.latencyHUDEnabled },
+                        set: { state.settings.latencyHUDEnabled = $0; state.save() }))
+                    Toggle(lm.t("settings.command.notify"), isOn: Binding(
+                        get: { state.settings.commandNotifyEnabled },
+                        set: { value in
+                            state.settings.commandNotifyEnabled = value
+                            state.save()
+                            if value {
+                                UNUserNotificationCenter.current()
+                                    .requestAuthorization(options: [.alert, .sound]) { _, _ in }
+                            }
+                        }))
                 }
                 Section(header: Text(lm.t("settings.connection")),
                         footer: Text(lm.t("settings.background.note"))) {
                     Toggle(lm.t("settings.liveactivity"), isOn: Binding(
                         get: { state.settings.liveActivityEnabled },
                         set: { state.settings.liveActivityEnabled = $0; state.save() }))
+                    Toggle(lm.t("settings.hosts.recentfirst"), isOn: Binding(
+                        get: { state.settings.hostsRecentFirst },
+                        set: { state.settings.hostsRecentFirst = $0; state.save() }))
+                    Toggle(lm.t("settings.powersaving"), isOn: Binding(
+                        get: { state.settings.powerSavingEnabled },
+                        set: { state.settings.powerSavingEnabled = $0; state.save() }))
+                    Toggle(lm.t("settings.monitor.alerts"), isOn: Binding(
+                        get: { state.settings.monitorAlertsEnabled },
+                        set: { state.settings.monitorAlertsEnabled = $0; state.save() }))
+                    if state.settings.monitorAlertsEnabled {
+                        Stepper(value: Binding(
+                            get: { state.settings.monitorCPUAlertPercent },
+                            set: { state.settings.monitorCPUAlertPercent = $0; state.save() }),
+                                in: 50...100, step: 5) {
+                            Text(lm.tf("settings.monitor.alert.cpu",
+                                       Int(state.settings.monitorCPUAlertPercent)))
+                        }
+                        Stepper(value: Binding(
+                            get: { state.settings.monitorDiskAlertPercent },
+                            set: { state.settings.monitorDiskAlertPercent = $0; state.save() }),
+                                in: 50...100, step: 5) {
+                            Text(lm.tf("settings.monitor.alert.disk",
+                                       Int(state.settings.monitorDiskAlertPercent)))
+                        }
+                    }
                     Toggle(lm.t("settings.disconnect.notify"), isOn: Binding(
                         get: { state.settings.disconnectNotifyEnabled },
                         set: { value in
@@ -142,6 +239,30 @@ struct SettingsView: View {
                     Toggle(lm.t("settings.import.merge"), isOn: $importMerge)
                     Button(lm.t("settings.import.do")) { showImportPicker = true }
                         .disabled(importPassword.isEmpty)
+                    if !state.hosts.isEmpty {
+                        Picker(lm.t("qr.share.host"), selection: $qrHostID) {
+                            Text(lm.t("common.none")).tag(UUID?.none)
+                            ForEach(state.hosts) { host in
+                                Text(host.name.isEmpty ? host.hostname : host.name)
+                                    .tag(Optional(host.id))
+                            }
+                        }
+                        Button(action: { showQRShare = true }) {
+                            Label(lm.t("qr.share"), systemImage: "qrcode")
+                        }
+                        .disabled(qrHostID == nil)
+                    }
+                    Button(action: { showQRScan = true }) {
+                        Label(lm.t("qr.scan"), systemImage: "qrcode.viewfinder")
+                    }
+                    Text(lm.t("qr.note"))
+                        .font(.caption).foregroundColor(.secondary)
+                    if !state.configHistory.isEmpty {
+                        NavigationLink(destination: ConfigHistoryView()
+                                        .environmentObject(state).environmentObject(lm)) {
+                            Label(lm.t("sync.history"), systemImage: "clock.arrow.circlepath")
+                        }
+                    }
                 }
                 Section(header: Text(lm.t("settings.sync")),
                         footer: Text(lm.t("settings.sync.footer"))) {
@@ -175,7 +296,17 @@ struct SettingsView: View {
                         .disabled(syncPassword.count < 8 || syncBusy)
                     }
                 }
-                Section(header: Text(lm.t("settings.about"))) {
+                Section(header: Text(lm.t("settings.dependency.title"))) {
+                ForEach(["settings.dependency.2fa", "settings.dependency.remote",
+                         "settings.dependency.agent", "settings.dependency.mosh"],
+                        id: \.self) { key in
+                    HStack(alignment: .top) {
+                        Image(systemName: "nosign").foregroundColor(.secondary)
+                        Text(lm.t(key)).font(.caption).foregroundColor(.secondary)
+                    }
+                }
+            }
+            Section(header: Text(lm.t("settings.about"))) {
                     HStack {
                         Text(lm.t("settings.version"))
                         Spacer()
@@ -186,6 +317,37 @@ struct SettingsView: View {
                         Text(lm.t("settings.altstore.export.note"))
                             .font(.caption).foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack {
+                        Button(lm.t("update.check")) { checkUpdate() }
+                            .disabled(checkingUpdate)
+                        if checkingUpdate { ProgressView() }
+                        Spacer()
+                        if let updateInfo {
+                            Link(lm.tf("update.available.body", updateInfo.version),
+                                 destination: updateInfo.pageURL)
+                                .font(.caption)
+                        }
+                    }
+                    Toggle(lm.t("update.auto"), isOn: Binding(
+                        get: { state.settings.autoCheckUpdatesEnabled },
+                        set: { state.settings.autoCheckUpdatesEnabled = $0; state.save() }))
+                    HStack {
+                        Text(lm.t("signing.expiry"))
+                        Spacer()
+                        Text(signingExpiryText).foregroundColor(.secondary)
+                    }
+                    Picker(lm.t("signing.validity"), selection: Binding(
+                        get: { state.settings.signingValidityDays },
+                        set: { state.settings.signingValidityDays = $0; state.save() })) {
+                        Text(lm.tf("signing.validity.days", 7)).tag(7)
+                        Text(lm.tf("signing.validity.days", 365)).tag(365)
+                    }
+                    Toggle(lm.t("signing.notify"), isOn: Binding(
+                        get: { state.settings.signingNotifyEnabled },
+                        set: { state.settings.signingNotifyEnabled = $0; state.save() }))
+                    Button(action: exportDiagnostics) {
+                        Label(lm.t("diagnostics.export"), systemImage: "stethoscope")
                     }
                     NavigationLink(destination: LicensesView().environmentObject(lm)) {
                         Text(lm.t("settings.licenses"))
@@ -204,6 +366,43 @@ struct SettingsView: View {
                 }
             }
             .sheet(item: $shareURL) { url in ShareSheet(items: [url]) }
+            .sheet(isPresented: $showThemePicker) {
+                DocumentPicker { url in
+                    showThemePicker = false
+                    importTheme(from: url)
+                }
+            }
+            .sheet(isPresented: $showFontPicker) {
+                DocumentPicker { url in
+                    showFontPicker = false
+                    if let name = FontImporter.importFont(from: url) {
+                        state.settings.fontName = name
+                        state.save()
+                        infoText = lm.tf("settings.font.imported", name)
+                    } else {
+                        alertText = lm.t("settings.font.import.failed")
+                    }
+                }
+            }
+            .sheet(isPresented: $showQRShare) {
+                qrShareSheet
+            }
+            .sheet(isPresented: $showQRScan) {
+                NavigationView {
+                    QRScannerView { payload in
+                        showQRScan = false
+                        importQRHost(payload)
+                    }
+                    .navigationBarTitle(lm.t("qr.scan"), displayMode: .inline)
+                    .navigationBarItems(trailing: Button(lm.t("common.cancel")) {
+                        showQRScan = false
+                    })
+                }
+            }
+            .sheet(isPresented: Binding(get: { pendingBundle != nil },
+                                         set: { if !$0 { pendingBundle = nil } })) {
+                conflictSheet
+            }
             .sheet(isPresented: $showImportPicker) {
                 DocumentPicker { url in
                     showImportPicker = false
@@ -274,16 +473,184 @@ struct SettingsView: View {
         syncBusy = true
         Task {
             do {
+                let bundle: ExportBundle
                 if state.settings.syncKind == "webdav" {
-                    try await SyncService.webDAVDownload(state: state, password: syncPassword, merge: true)
+                    bundle = try await SyncService.webDAVFetchBundle(
+                        state: state, password: syncPassword)
                 } else {
-                    try SyncService.iCloudDownload(state: state, password: syncPassword, merge: true)
+                    bundle = try SyncService.iCloudFetchBundle(password: syncPassword)
                 }
-                await MainActor.run { syncBusy = false; infoText = lm.t("settings.sync.download.done") }
+                await MainActor.run {
+                    syncBusy = false
+                    let conflicts = ExportImport.conflicts(bundle: bundle, state: state)
+                    if conflicts.isEmpty {
+                        ExportImport.apply(bundle: bundle, to: state, merge: true,
+                                           historySource: "sync-download")
+                        infoText = lm.t("settings.sync.download.done")
+                    } else {
+                        // 有冲突先弹界面逐台选择，不静默覆盖。
+                        pendingConflicts = conflicts
+                        conflictResolutions = Dictionary(uniqueKeysWithValues:
+                            conflicts.map { ($0.id, $0.remoteUpdatedAt >= $0.localUpdatedAt) })
+                        pendingBundle = bundle
+                    }
+                }
             } catch {
                 await MainActor.run { syncBusy = false; alertText = error.localizedDescription }
             }
         }
+    }
+
+    private var conflictSheet: some View {
+        NavigationView {
+            List {
+                Section(header: Text(lm.t("sync.conflict.title")),
+                        footer: Text(lm.t("sync.conflict.footer"))) {
+                    ForEach(pendingConflicts) { conflict in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(conflict.hostName).bold()
+                            Text(lm.tf("sync.conflict.local",
+                                       dateText(conflict.localUpdatedAt)))
+                                .font(.caption).foregroundColor(.secondary)
+                            Text(lm.tf("sync.conflict.remote",
+                                       dateText(conflict.remoteUpdatedAt)))
+                                .font(.caption).foregroundColor(.secondary)
+                            Picker("", selection: Binding(
+                                get: { conflictResolutions[conflict.id] ?? true },
+                                set: { conflictResolutions[conflict.id] = $0 })) {
+                                Text(lm.t("sync.conflict.keep.local")).tag(false)
+                                Text(lm.t("sync.conflict.keep.remote")).tag(true)
+                            }
+                            .pickerStyle(SegmentedPickerStyle())
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            .navigationBarTitle(lm.t("sync.conflict.title"), displayMode: .inline)
+            .navigationBarItems(
+                leading: Button(lm.t("common.cancel")) { pendingBundle = nil },
+                trailing: Button(lm.t("common.confirm")) {
+                    if let bundle = pendingBundle {
+                        ExportImport.apply(bundle: bundle, to: state, merge: true,
+                                           resolutions: conflictResolutions,
+                                           historySource: "sync-download")
+                        infoText = lm.t("settings.sync.download.done")
+                    }
+                    pendingBundle = nil
+                })
+        }
+    }
+
+    private func dateText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+
+    // MARK: - 主题/字体/二维码/更新/诊断
+
+    private func importTheme(from url: URL) {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url),
+              let palette = ThemeImportParser.parse(data: data,
+                                                    fileName: url.lastPathComponent)
+        else {
+            alertText = lm.t("settings.theme.import.failed")
+            return
+        }
+        state.settings.customThemes.removeAll { $0.id == palette.id }
+        state.settings.customThemes.append(palette)
+        state.settings.defaultThemeID = palette.id
+        state.save()
+        infoText = lm.tf("settings.theme.imported", palette.name)
+    }
+
+    private func deleteCustomTheme(_ theme: TerminalThemePalette) {
+        state.settings.customThemes.removeAll { $0.id == theme.id }
+        if state.settings.defaultThemeID == theme.id {
+            state.settings.defaultThemeID = "midnight"
+        }
+        state.save()
+    }
+
+    @ViewBuilder
+    private var qrShareSheet: some View {
+        NavigationView {
+            VStack(spacing: 16) {
+                if let host = state.host(id: qrHostID),
+                   let payload = try? ExportImport.qrPayload(for: host),
+                   let image = QRCode.image(for: payload) {
+                    Image(uiImage: image)
+                        .interpolation(.none)
+                        .resizable()
+                        .frame(width: 260, height: 260)
+                    Text(host.name.isEmpty ? host.hostname : host.name)
+                        .font(.headline)
+                }
+                Text(lm.t("qr.note"))
+                    .font(.caption).foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                Spacer()
+            }
+            .padding(.top, 32)
+            .navigationBarTitle(lm.t("qr.share"), displayMode: .inline)
+            .navigationBarItems(trailing: Button(lm.t("common.close")) {
+                showQRShare = false
+            })
+        }
+    }
+
+    private func importQRHost(_ payload: String) {
+        do {
+            let host = try ExportImport.host(fromQRPayload: payload)
+            state.hosts.append(host)
+            state.save()
+            infoText = lm.tf("qr.imported",
+                             host.name.isEmpty ? host.hostname : host.name)
+        } catch {
+            alertText = error.localizedDescription
+        }
+    }
+
+    private func checkUpdate() {
+        checkingUpdate = true
+        Task {
+            do {
+                let release = try await UpdateChecker.check()
+                await MainActor.run {
+                    checkingUpdate = false
+                    updateInfo = release
+                    if release == nil {
+                        infoText = lm.t("update.latest")
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    checkingUpdate = false
+                    alertText = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private var signingExpiryText: String {
+        guard let days = SigningExpiry.daysRemaining(
+            validityDays: state.settings.signingValidityDays) else {
+            return "--"
+        }
+        return days <= 0 ? lm.t("signing.expiry.expired")
+            : lm.tf("signing.expiry.days", days)
+    }
+
+    private func exportDiagnostics() {
+        let text = ExportImport.diagnostics(state: state, sessions: sessions)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("freeshell-diagnostics.txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+        shareURL = url
     }
 
     private var appVersionText: String {
@@ -293,7 +660,7 @@ struct SettingsView: View {
     }
 
     private func exportAltStore() {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.2"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.3"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         // size 在 App 内无法得知，省略该字段（仓库 altstore-source.json 带真实大小）。
         let source = AltStoreSource.freeshell(
@@ -393,5 +760,56 @@ struct KeyboardBarOrderView: View {
         .onAppear {
             order = KeyboardBarLayout.coreOrder(saved: state.settings.keyboardBarOrder)
         }
+    }
+}
+
+/// 配置版本历史：同步/导入前自动留档，可恢复任意一份。
+struct ConfigHistoryView: View {
+    @EnvironmentObject var state: AppState
+    @EnvironmentObject var lm: LanguageManager
+    @State private var restoreTarget: ConfigSnapshot?
+    @State private var errorText: String?
+
+    var body: some View {
+        List {
+            ForEach(state.configHistory) { snapshot in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(dateText(snapshot.date))
+                        Text(lm.t("sync.history.source.\(snapshot.source)"))
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button(lm.t("sync.history.restore")) {
+                        restoreTarget = snapshot
+                    }
+                }
+            }
+            .onDelete { offsets in
+                state.configHistory.remove(atOffsets: offsets)
+                state.save()
+            }
+        }
+        .listStyle(InsetGroupedListStyle())
+        .navigationBarTitle(lm.t("sync.history"), displayMode: .inline)
+        .alert(item: $restoreTarget) { snapshot in
+            Alert(title: Text(lm.t("sync.history.restore.title")),
+                  message: Text(lm.tf("sync.history.restore.message",
+                                       dateText(snapshot.date))),
+                  primaryButton: .destructive(Text(lm.t("sync.history.restore"))) {
+                      do {
+                          try ExportImport.restore(snapshot: snapshot, to: state)
+                      } catch {
+                          errorText = error.localizedDescription
+                      }
+                  },
+                  secondaryButton: .cancel(Text(lm.t("common.cancel"))))
+        }
+    }
+
+    private func dateText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
     }
 }

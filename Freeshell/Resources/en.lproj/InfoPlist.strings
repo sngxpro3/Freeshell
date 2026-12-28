@@ -1,3 +1,4 @@
 "NSFaceIDUsageDescription" = "Use Face ID to unlock Freeshell and protect saved server credentials";
 "NSLocalNetworkUsageDescription" = "Connect to servers on your local network and measure latency";
 "CFBundleDisplayName" = "Freeshell";
+"NSCameraUsageDescription" = "Scan a host QR code to import its configuration";

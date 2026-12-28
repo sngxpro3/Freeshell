@@ -31,7 +31,8 @@ struct HostDetailView: View {
                     if segment == 0 {
                         TerminalScreen(session: session, onOpenMonitor: { segment = 2 }, onOpenSFTP: { segment = 1 })
                     } else if segment == 1 {
-                        SFTPView(service: sftp)
+                        SFTPView(service: sftp, hostID: host.id)
+                            .environmentObject(state)
                     } else if segment == 2 {
                         MonitorView(service: monitor, connection: session.connection)
                     } else {
@@ -51,6 +52,14 @@ struct HostDetailView: View {
         }
         .onDisappear {
             monitor.stop()
+        }
+        .onChange(of: segment) { newSegment in
+            // 监控分段可见时全量采样；停在终端分段时轻量采样降抢占。
+            monitor.fullMode = newSegment == 2
+            if newSegment == 1, let session {
+                // OSC 7 目录联动：SFTP 打开到终端当前目录。
+                Task { await sftp.openDirectory(session.currentDirectory) }
+            }
         }
         .sheet(isPresented: $showDeployKey) {
             DeployKeyView(host: host)
@@ -151,7 +160,8 @@ struct HostDetailView: View {
 
     private func attachServices(_ session: TerminalSession) {
         guard let connection = session.connection else { return }
-        Task { await sftp.attach(connection: connection) }
+        Task { await sftp.attach(connection: connection,
+                                 initialPath: session.currentDirectory) }
         if host.monitorEnabled {
             monitor.start(connection: connection, host: host, state: state)
         }
