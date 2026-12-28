@@ -71,6 +71,7 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
+            -skipPackagePluginValidation \
             build 2>&1 | tee build.log
 
       - name: Package IPA
