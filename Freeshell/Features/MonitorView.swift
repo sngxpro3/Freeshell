@@ -216,7 +216,7 @@ struct MonitorView: View {
 
     /// 自定义监控命令卡片：结果由 MonitorService 周期采样填充。
     private var customCardsSection: some View {
-        section(title: lm.t("monitor.custom.title"), icon: "terminal", tint: .indigo) {
+        section(title: lm.t("monitor.custom.title"), icon: "terminal", tint: .purple) {
             if state.settings.customMonitorCards.isEmpty {
                 Text(lm.t("monitor.custom.empty"))
                     .font(.caption).foregroundColor(.secondary)
@@ -269,7 +269,7 @@ struct MonitorView: View {
     /// 历史数据导出 CSV / JSON 分享。
     private var exportSection: some View {
         section(title: lm.t("monitor.export.title"), icon: "square.and.arrow.up",
-                tint: .teal) {
+                tint: Color(red: 0.0, green: 0.58, blue: 0.55)) {
             HStack(spacing: 16) {
                 Button(lm.t("monitor.export.csv")) { exportHistory(json: false) }
                 Button(lm.t("monitor.export.json")) { exportHistory(json: true) }
