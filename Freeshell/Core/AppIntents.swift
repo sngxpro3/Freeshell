@@ -4,7 +4,7 @@ import FreeshellKit
 import AppIntents
 
 /// App Intents / 快捷指令（iOS 16+ 门控，低版本不注册）。
-/// 标题文案走 Localizable.strings，中英双语。
+/// 标题文案走 Localizable.strings，简体中文 / 繁體中文 / English 三语。
 @available(iOS 16.0, *)
 struct OpenFreeshellIntent: AppIntent {
     static var title: LocalizedStringResource = "intent.open.title"

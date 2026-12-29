@@ -2,4 +2,4 @@
 "NSLocalNetworkUsageDescription" = "Connect to servers on your local network and measure latency";
 "CFBundleDisplayName" = "Freeshell";
 "NSCameraUsageDescription" = "Scan a host QR code to import its configuration";
-"NSPhotoLibraryAddUsageDescription" = "Save the channel QR code to your photo library";
+"NSPhotoLibraryAddUsageDescription" = "Save images (channel QR code, terminal inline images) to your photo library";

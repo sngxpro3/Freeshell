@@ -5,6 +5,8 @@ struct HostListView: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var sessions: SessionManager
     @EnvironmentObject var lm: LanguageManager
+    /// 新窗口意图要求打开的主机详情（RootView 下发）。
+    @Binding var openHostID: UUID?
     @State private var search = ""
     @State private var showAdd = false
     @State private var editingHost: HostProfile?
@@ -63,6 +65,7 @@ struct HostListView: View {
                 }
             }
             .background(FSDesign.pageBackground.edgesIgnoringSafeArea(.all))
+            .background(openHostNavigationLink)
             .navigationBarTitle("Freeshell")
             .navigationBarItems(
                 leading: Menu {
@@ -260,6 +263,25 @@ struct HostListView: View {
         }
     }
 
+    /// 意图打开主机详情的隐藏导航链接（新窗口打开主机用）。
+    @ViewBuilder
+    private var openHostNavigationLink: some View {
+        if let host = state.host(id: openHostID) {
+            NavigationLink(
+                destination: HostDetailView(host: host)
+                    .environmentObject(state)
+                    .environmentObject(sessions)
+                    .environmentObject(lm),
+                isActive: Binding(
+                    get: { openHostID != nil },
+                    set: { if !$0 { openHostID = nil } })) {
+                EmptyView()
+            }
+            .frame(width: 0, height: 0)
+            .opacity(0)
+        }
+    }
+
     private func toggleFavorite(_ host: HostProfile) {
         if let idx = state.hosts.firstIndex(where: { $0.id == host.id }) {
             state.hosts[idx].isFavorite.toggle()
@@ -326,6 +348,12 @@ struct HostListView: View {
         .contextMenu {
             Button(action: { connect(host) }) {
                 Label(lm.t("hosts.connect"), systemImage: "terminal")
+            }
+            if WindowIntentStore.supportsMultipleWindows {
+                Button(action: { WindowIntentStore.open(.host(host.id)) }) {
+                    Label(lm.t("window.open.host"),
+                          systemImage: "plus.rectangle.on.rectangle")
+                }
             }
             Button(action: { editingHost = host }) {
                 Label(lm.t("common.edit"), systemImage: "pencil")

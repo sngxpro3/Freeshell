@@ -23,6 +23,36 @@ final class FormattingAndAltStoreTests: XCTestCase {
         XCTAssertEqual(FreeshellFormat.duration(seconds: 45, locale: zh), "45 秒")
     }
 
+    func testDurationTraditionalChinese() {
+        let zhHant = Locale(identifier: "zh-Hant")
+        XCTAssertEqual(FreeshellFormat.duration(seconds: 90061, locale: zhHant), "1 天 1 小時")
+        XCTAssertEqual(FreeshellFormat.duration(seconds: 90061, locale: zhHant, compact: true), "1天1小時")
+        XCTAssertEqual(FreeshellFormat.duration(seconds: 120, locale: zhHant), "2 分鐘")
+        XCTAssertTrue(FreeshellFormat.isTraditionalChinese(Locale(identifier: "zh-TW")))
+        XCTAssertTrue(FreeshellFormat.isTraditionalChinese(Locale(identifier: "zh-HK")))
+        XCTAssertFalse(FreeshellFormat.isTraditionalChinese(zh))
+        XCTAssertFalse(FreeshellFormat.isTraditionalChinese(en))
+    }
+
+    func testEffectiveLanguageCode() {
+        // 手动选择优先于系统偏好。
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "zh-Hant", preferredLanguages: ["en-US"]), "zh-Hant")
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "zh-Hans", preferredLanguages: ["zh-Hant-TW"]), "zh-Hans")
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "en", preferredLanguages: ["zh-Hant-TW"]), "en")
+        // 跟随系统：繁体地区/脚本匹配 zh-Hant，其余中文匹配 zh-Hans。
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "system", preferredLanguages: ["zh-Hant-TW"]), "zh-Hant")
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "system", preferredLanguages: ["zh-TW"]), "zh-Hant")
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "system", preferredLanguages: ["zh-HK"]), "zh-Hant")
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "system", preferredLanguages: ["zh-MO"]), "zh-Hant")
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "system", preferredLanguages: ["zh-Hans-CN"]), "zh-Hans")
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "system", preferredLanguages: ["zh-CN"]), "zh-Hans")
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "system", preferredLanguages: ["zh"]), "zh-Hans")
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "system", preferredLanguages: ["en-US"]), "en")
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "system", preferredLanguages: ["ja-JP", "zh-Hant-TW"]), "zh-Hant")
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "system", preferredLanguages: ["ja-JP"]), "en")
+        XCTAssertEqual(SharedSettings.effectiveLanguageCode(selection: "system", preferredLanguages: []), "en")
+    }
+
     func testDurationEnglish() {
         XCTAssertEqual(FreeshellFormat.duration(seconds: 90061, locale: en), "1 day 1 hour")
         XCTAssertEqual(FreeshellFormat.duration(seconds: 90061, locale: en, compact: true), "1d 1h")

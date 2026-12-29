@@ -19,6 +19,27 @@ struct PendingHostKey: Equatable {
     var expectedFingerprint: String?
 }
 
+/// 终端内联图片条目（OSC 1337）：可展示图片或不支持占位。
+/// 只存内存、随会话关闭清除；保留最近 20 条且图片数据总量封顶，
+/// 避免远端刷图撑爆内存。
+struct TerminalImageEntry: Identifiable {
+    let id = UUID()
+    var date = Date()
+    var name: String?
+    var widthSpec: String?
+    var heightSpec: String?
+    var preserveAspectRatio: Bool = true
+    /// nil 表示不支持占位（unsupportedReason 说明原因）。
+    var imageData: Data?
+    var unsupportedReason: InlineImageUnsupportedReason?
+}
+
+/// 会话层给终端页的一次性提示（OSC 52 写入/拒绝等），id 区分重复文案。
+struct TerminalNotice: Equatable {
+    let id = UUID()
+    var text: String
+}
+
 enum SessionState: Equatable {
     case idle
     case connecting
@@ -29,7 +50,7 @@ enum SessionState: Equatable {
 
 /// 一个终端会话：持有 SSH 连接与 PTY，输出喂给 SwiftTerm，输入来自键盘条/软键盘。
 final class TerminalSession: ObservableObject, Identifiable {
-    let id = UUID()
+    let id: UUID
     let host: HostProfile
     @Published var state: SessionState = .idle
     @Published var title: String
@@ -50,6 +71,12 @@ final class TerminalSession: ObservableObject, Identifiable {
     @Published var alternateScreenActive = false
     /// 最近一条命令退出码（OSC 133 D），未知为 nil。
     @Published var lastExitCode: Int?
+    /// 远端是否已启用 bracketed paste（DECSET 2004），粘贴包裹判定。
+    @Published var bracketedPasteActive = false
+    /// OSC 1337 内联图片条目（最近 20 条，含不支持占位）。
+    @Published var inlineImages: [TerminalImageEntry] = []
+    /// 最近一条终端提示（OSC 52 写入/超限等），终端页以 toast 显示。
+    @Published var lastNotice: TerminalNotice?
     /// 延迟打点：本地入队→写完成毫秒 / 写完成→首个回显毫秒（与 exec RTT 分开）。
     @Published var localWriteMs: Double?
     @Published var echoMs: Double?
@@ -58,7 +85,19 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// 最近一次连接用的 AppState（弱引用），供重连/网络恢复时使用。
     private(set) weak var lastAppState: AppState?
     /// 当前终端视图（弱引用），供键盘条修饰键/查找/收起键盘使用。
+    /// 多窗口同会话时指向最近成为 key window 的那个视图。
     weak var terminalView: TerminalView?
+    /// 项18：由恢复快照重建、尚未重连。恢复不自动连接/执行命令，
+    /// 用户点重连后经 Keychain 凭据 + 生物识别门（主机开启时）连接，
+    /// 并配合 tmux / 工作目录恢复现场（见 startPTY 启动序列）。
+    @Published var restoredPendingReconnect = false
+    @Published var restoredAt: Date?
+    private var pendingRestoreDirectory: String?
+    private var pendingRestoreTmuxSession: String?
+    /// 最近活跃时间（恢复快照排序 / 上限淘汰用）。
+    private(set) var lastActiveAt = Date()
+    /// 恢复快照脏标记回调（SessionManager 节流落盘）。
+    var onRestoreDirty: (() -> Void)?
 
     private(set) var connection: SSHConnection?
     private var writer: TTYStdinWriter?
@@ -69,7 +108,21 @@ final class TerminalSession: ObservableObject, Identifiable {
     private var userClosed = false
     var cols: Int = 80
     var rows: Int = 24
-    var onOutput: ((ArraySlice<UInt8>) -> Void)?
+    /// 输出多路订阅（项12）：同一会话可在多个窗口 / 分屏同时显示，
+    /// 每个 TerminalRepresentable 各订阅一份，互不抢占。
+    private var outputSubscribers: [UUID: (ArraySlice<UInt8>) -> Void] = [:]
+
+    func addOutputSubscriber(_ id: UUID, handler: @escaping (ArraySlice<UInt8>) -> Void) {
+        outputSubscribers[id] = handler
+    }
+
+    func removeOutputSubscriber(_ id: UUID) {
+        outputSubscribers[id] = nil
+    }
+
+    private func emitOutput(_ bytes: ArraySlice<UInt8>) {
+        for handler in outputSubscribers.values { handler(bytes) }
+    }
     /// 回滚环形缓冲（512KiB 定容），snapshot 供回放/复制/导出。
     private(set) var outputRing = ByteRingBuffer(capacity: 512 * 1024)
     var outputBuffer: [UInt8] { outputRing.snapshot() }
@@ -89,12 +142,58 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     // MOTD 折叠捕获状态：连接初期暂扣输出，识别到 shell 提示符后
     // 把提示符之前的内容折叠为 loginBannerText，只把提示符起的内容喂终端。
+    private var lastSentCols = 0
+    private var lastSentRows = 0
+    private var resizeWorkItem: DispatchWorkItem?
     private var bannerCapturing = false
     private var bannerBytes: [UInt8] = []
 
-    init(host: HostProfile) {
+    init(host: HostProfile, restored: RestorableSessionSnapshot? = nil,
+         restoredMarker: String? = nil) {
+        self.id = restored?.id ?? UUID()
         self.host = host
-        self.title = host.name.isEmpty ? host.hostname : host.name
+        if let restored, !restored.title.isEmpty {
+            self.title = restored.title
+        } else {
+            self.title = host.name.isEmpty ? host.hostname : host.name
+        }
+        if let restored {
+            currentDirectory = restored.currentDirectory
+            cols = restored.cols
+            rows = restored.rows
+            restoredPendingReconnect = true
+            restoredAt = restored.lastActiveAt
+            lastActiveAt = restored.lastActiveAt
+            pendingRestoreDirectory = restored.currentDirectory
+            pendingRestoreTmuxSession = restored.tmuxSession.isEmpty
+                ? nil : restored.tmuxSession
+            state = .disconnected(nil)
+            if !restored.scrollbackText.isEmpty {
+                // 回滚快照预载进环形缓冲：新终端视图 makeUIView 时
+                // 会把 outputBuffer 喂入显示，resize / 重开窗口不丢。
+                var text = restored.scrollbackText
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\n", with: "\r\n")
+                if let restoredMarker, !restoredMarker.isEmpty {
+                    text += "\r\n\u{1b}[2m--- \(restoredMarker) ---\u{1b}[0m\r\n"
+                }
+                outputRing.append(Array(text.utf8))
+            }
+        }
+    }
+
+    /// 生成恢复快照（无凭据）。回滚先截尾部字节再去 ANSI，
+    /// 避免对 512KiB 全量跑正则；字符上限由 SessionRestorePolicy 再钳。
+    func restoreSnapshot() -> RestorableSessionSnapshot {
+        let tailBytes = Array(outputRing.snapshot().suffix(160_000))
+        return RestorableSessionSnapshot(
+            id: id, hostID: host.id, title: title,
+            currentDirectory: currentDirectory,
+            tmuxSession: pendingRestoreTmuxSession ?? host.tmuxSession,
+            scrollbackText: Self.stripANSI(String(decoding: tailBytes, as: UTF8.self)),
+            cols: cols, rows: rows,
+            wasConnected: state == .connected,
+            lastActiveAt: lastActiveAt)
     }
 
     var hostDisplayName: String {
@@ -125,6 +224,8 @@ final class TerminalSession: ObservableObject, Identifiable {
             appState.markConnected(host.id)
             appState.touchKnownHost(hostname: host.hostname, port: host.port)
             state = .connected
+            lastActiveAt = Date()
+            onRestoreDirty?()
             beginBannerCapture(enabled: appState.settings.collapseLoginBanner)
             startPTY(appState: appState)
             startKeepalive()
@@ -147,6 +248,7 @@ final class TerminalSession: ObservableObject, Identifiable {
             }
             state = .disconnected(error.localizedDescription)
             lastError = error.localizedDescription
+            onRestoreDirty?()
             updateLiveActivity(appState: appState)
             throw error
         }
@@ -204,6 +306,10 @@ final class TerminalSession: ObservableObject, Identifiable {
             // 只有足够长、多行的登录提示才值得折叠；一两行直接显示。
             if text.split(separator: "\n").count >= 3 || text.count > 160 {
                 loginBannerText = text
+                // 折叠的 MOTD 不喂终端，但其中的 OSC 52/1337 等事件
+                // 不能丢：先旁路扫描 banner（与 rest 保持流顺序，
+                // 扫描器跨段状态连续），过滤字节直接丢弃。
+                handleScanEvents(scanner.scan(ArraySlice(banner)))
                 deliver(rest)
             } else {
                 deliver(banner + rest)
@@ -223,17 +329,23 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     @MainActor
     private func deliver(_ bytes: [UInt8]) {
-        outputRing.append(bytes)
+        // OSC 52/1337 序列在扫描层剥掉：不进回滚环、不喂 SwiftTerm
+        //（防其自带 clipboardCopy 绕过设置、base64 冲垮回滚）。
+        let scanned = scanner.scanFiltering(ArraySlice(bytes))
+        let filtered = scanned.filtered
+        outputRing.append(filtered)
         // 延迟打点：写完成 -> 首个回显到达（近似网络回显耗时）。
         if let written = lastWriteDoneAt {
             echoMs = Date().timeIntervalSince(written) * 1000
             lastWriteDoneAt = nil
         }
-        handleScanEvents(scanner.scan(ArraySlice(bytes)))
-        updatePasswordPromptHeuristic(bytes)
-        let visible = reconcilePrediction(with: bytes)
+        handleScanEvents(scanned.events)
+        updatePasswordPromptHeuristic(filtered)
+        lastActiveAt = Date()
+        onRestoreDirty?()
+        let visible = reconcilePrediction(with: filtered)
         if !visible.isEmpty {
-            onOutput?(ArraySlice(visible))
+            emitOutput(ArraySlice(visible))
         }
     }
 
@@ -244,7 +356,10 @@ final class TerminalSession: ObservableObject, Identifiable {
         for event in events {
             switch event {
             case .currentDirectory(let path):
-                currentDirectory = path
+                if currentDirectory != path {
+                    currentDirectory = path
+                    onRestoreDirty?()
+                }
             case .alternateScreen(let active):
                 alternateScreenActive = active
                 if active { predictedPending = [] }
@@ -283,8 +398,78 @@ final class TerminalSession: ObservableObject, Identifiable {
                             identifier: "freeshell-osc777-\(id.uuidString)-\(UUID().uuidString)")
             case .promptStart, .commandStart:
                 break
+            case .bracketedPaste(let active):
+                bracketedPasteActive = active
+            case .clipboardWrite(let text):
+                // 服务器写剪贴板：设置开关放行（默认开，兼容既有
+                // tmux yank 行为），写入后明示提示，防静默替换
+                // 用户刚复制的地址/命令而不自知。
+                guard appState.settings.osc52WriteEnabled else { break }
+                UIPasteboard.general.string = text
+                postNotice(text.isEmpty
+                    ? L10n.t("osc52.cleared")
+                    : L10n.tf("osc52.written", text.count))
+            case .clipboardQuery(let selection):
+                // 服务器读剪贴板：默认关（远端程序可借此窃取手机
+                // 剪贴板中的密码/地址）；开启时才回送，且只回本会话
+                // 不广播，超 256KB 回送空载荷（见 OSC52Parser）。
+                guard appState.settings.osc52ReadEnabled else { break }
+                let text = UIPasteboard.general.string ?? ""
+                send(OSC52Parser.responseBytes(selection: selection, text: text))
+            case .clipboardRejected:
+                postNotice(L10n.t("osc52.tooLarge"))
+            case .inlineImage(let image):
+                if appState.settings.inlineImagesEnabled {
+                    appendInlineImage(TerminalImageEntry(
+                        name: image.name, widthSpec: image.widthSpec,
+                        heightSpec: image.heightSpec,
+                        preserveAspectRatio: image.preserveAspectRatio,
+                        imageData: image.data, unsupportedReason: nil))
+                } else {
+                    appendInlineImage(TerminalImageEntry(
+                        name: image.name, widthSpec: image.widthSpec,
+                        heightSpec: image.heightSpec,
+                        preserveAspectRatio: image.preserveAspectRatio,
+                        imageData: nil, unsupportedReason: .disabled))
+                }
+            case .inlineImageUnsupported(let reason):
+                appendInlineImage(TerminalImageEntry(
+                    imageData: nil, unsupportedReason: reason))
             }
         }
+    }
+
+    /// 发一条终端提示并在 3 秒后自动清除，避免终端页重新出现时
+    /// onReceive 重放旧提示。
+    @MainActor
+    private func postNotice(_ text: String) {
+        let notice = TerminalNotice(text: text)
+        lastNotice = notice
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            if self?.lastNotice?.id == notice.id {
+                self?.lastNotice = nil
+            }
+        }
+    }
+
+    /// 追加内联图片条目：最多保留最近 20 条，图片数据总量上限
+    /// 20MB，超限从最旧开始淘汰（占位条目同样计入条数）。
+    @MainActor
+    private func appendInlineImage(_ entry: TerminalImageEntry) {
+        inlineImages.append(entry)
+        var totalBytes = inlineImages.reduce(0) { $0 + ($1.imageData?.count ?? 0) }
+        while inlineImages.count > 20 || totalBytes > 20 * 1024 * 1024 {
+            let removed = inlineImages.removeFirst()
+            totalBytes -= removed.imageData?.count ?? 0
+        }
+    }
+
+    func removeInlineImage(id: UUID) {
+        inlineImages.removeAll { $0.id == id }
+    }
+
+    func clearInlineImages() {
+        inlineImages.removeAll()
     }
 
     /// 密码提示启发式：最近输出含 password/passphrase/密码 时怀疑在输密码，
@@ -389,16 +574,39 @@ final class TerminalSession: ObservableObject, Identifiable {
             do {
                 try await connection.client.withPTY(request) { inbound, outbound in
                     self.writer = outbound
-                    // 启动序列：默认目录 → tmux attach → 启动命令
+                    self.lastSentCols = request.terminalCharacterWidth
+                    self.lastSentRows = request.terminalRowHeight
+                    // 启动序列：默认目录 → tmux attach → 启动命令。
+                    // 项18 恢复重连例外：不执行主机启动命令（不自动执行
+                    // 命令）；有 tmux 只 attach（远端现场含工作目录），
+                    // 无 tmux 只 cd 回快照工作目录。
                     var startup: [String] = []
-                    if !self.host.defaultDirectory.isEmpty {
-                        startup.append("cd \(Self.shellQuoted(self.host.defaultDirectory))")
-                    }
-                    if !self.host.tmuxSession.isEmpty {
-                        startup.append("tmux new-session -A -s \(Self.shellQuoted(self.host.tmuxSession))")
-                    }
-                    if !self.host.startupCommand.isEmpty {
-                        startup.append(self.host.startupCommand)
+                    if self.restoredPendingReconnect {
+                        let tmux = self.pendingRestoreTmuxSession
+                            ?? self.host.tmuxSession
+                        if !tmux.isEmpty {
+                            startup.append("tmux new-session -A -s \(Self.shellQuoted(tmux))")
+                        } else if let directory = self.pendingRestoreDirectory
+                                    ?? (self.host.defaultDirectory.isEmpty
+                                        ? nil : self.host.defaultDirectory) {
+                            startup.append("cd \(Self.shellQuoted(directory))")
+                        }
+                        // @Published 清除回主线程，避免后台发布警告。
+                        Task { @MainActor in
+                            self.restoredPendingReconnect = false
+                            self.pendingRestoreDirectory = nil
+                            self.pendingRestoreTmuxSession = nil
+                        }
+                    } else {
+                        if !self.host.defaultDirectory.isEmpty {
+                            startup.append("cd \(Self.shellQuoted(self.host.defaultDirectory))")
+                        }
+                        if !self.host.tmuxSession.isEmpty {
+                            startup.append("tmux new-session -A -s \(Self.shellQuoted(self.host.tmuxSession))")
+                        }
+                        if !self.host.startupCommand.isEmpty {
+                            startup.append(self.host.startupCommand)
+                        }
                     }
                     if !startup.isEmpty {
                         let line = startup.joined(separator: "; ") + "\n"
@@ -438,6 +646,7 @@ final class TerminalSession: ObservableObject, Identifiable {
         latencyMs = nil
         state = .disconnected(reason)
         lastError = reason
+        onRestoreDirty?()
         notifyDisconnected(appState: appState, reason: reason)
         updateLiveActivity(appState: appState)
         scheduleReconnect(appState: appState)
@@ -660,21 +869,42 @@ final class TerminalSession: ObservableObject, Identifiable {
             predictedPending = []
             var rollback: [UInt8] = []
             for _ in 0..<count { rollback += [0x08, 0x20, 0x08] }
-            onOutput?(ArraySlice(rollback))
+            emitOutput(ArraySlice(rollback))
             return
         }
-        onOutput?(ArraySlice(bytes))
+        emitOutput(ArraySlice(bytes))
     }
 
     func send(text: String) {
         send(Array(text.utf8))
     }
 
+    /// resize（旋转 / 折叠展开 / Stage Manager 拖拽 / 外接屏）：
+    /// 只更新行列并节流发送 PTY window-change，绝不重连、不清回滚，
+    /// 会话与远端进程（尤其 tmux）不受影响。拖拽中的中间尺寸合并，
+    /// 停稳 120ms 后发最终尺寸；与上次已发相同则跳过。
     func resize(cols: Int, rows: Int) {
-        self.cols = cols
-        self.rows = rows
-        guard let writer else { return }
-        Task { try? await writer.changeSize(cols: cols, rows: rows, pixelWidth: 0, pixelHeight: 0) }
+        let clampedCols = min(max(cols, 10), 1000)
+        let clampedRows = min(max(rows, 5), 500)
+        self.cols = clampedCols
+        self.rows = clampedRows
+        guard writer != nil else { return }
+        resizeWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, let writer = self.writer else { return }
+            guard self.cols != self.lastSentCols
+                    || self.rows != self.lastSentRows else { return }
+            let targetCols = self.cols
+            let targetRows = self.rows
+            self.lastSentCols = targetCols
+            self.lastSentRows = targetRows
+            Task {
+                try? await writer.changeSize(cols: targetCols, rows: targetRows,
+                                             pixelWidth: 0, pixelHeight: 0)
+            }
+        }
+        resizeWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: workItem)
     }
 
     @MainActor
@@ -684,11 +914,17 @@ final class TerminalSession: ObservableObject, Identifiable {
         keepaliveTask?.cancel()
         ptyTask?.cancel()
         bannerTimeoutTask?.cancel()
+        resizeWorkItem?.cancel()
+        resizeWorkItem = nil
+        lastSentCols = 0
+        lastSentRows = 0
         sendContinuation?.finish()
         sendContinuation = nil
         sendTask?.cancel()
         sendTask = nil
         predictedPending = []
+        bracketedPasteActive = false
+        inlineImages.removeAll()
         scanner.reset()
         bannerCapturing = false
         bannerBytes = []
@@ -711,15 +947,26 @@ final class TerminalSession: ObservableObject, Identifiable {
 /// 多会话管理 + 网络变化感知。
 final class SessionManager: ObservableObject {
     @Published var sessions: [TerminalSession] = []
-    @Published var activeSessionID: UUID?
+    @Published var activeSessionID: UUID? {
+        didSet { if oldValue != activeSessionID { scheduleRestoreSave() } }
+    }
     /// 分屏第二会话（与 active 并排显示），nil 表示单会话。
-    @Published var splitSessionID: UUID?
+    @Published var splitSessionID: UUID? {
+        didSet { if oldValue != splitSessionID { scheduleRestoreSave() } }
+    }
     /// 广播模式：输入同时发往所有已连接会话。默认关，UI 必须醒目标识防误发。
     @Published var broadcastEnabled = false
     private let pathMonitor = NWPathMonitor()
     private var lastPathStatus: NWPath.Status?
     private var lastInterfaceKind: String?
     private weak var appState: AppState?
+    // 项18 恢复持久化状态
+    private var restoreSaveWorkItem: DispatchWorkItem?
+    private var restoreSavePending = false
+    private var didAttemptRestore = false
+    /// 用户在设置页清除恢复数据后暂停落盘，直到显式新建/关闭会话
+    /// 或重新开启开关，避免刚清完就被后台保存写回。
+    private var restoreSaveSuppressed = false
 
     init() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -754,6 +1001,7 @@ final class SessionManager: ObservableObject {
                      passwordOverride: String? = nil,
                      activate: Bool = true) async throws -> TerminalSession {
         appState = state
+        restoreSaveSuppressed = false
         // 复用同主机已断开的会话（如指纹待确认的会话），避免每次尝试都堆一个新会话。
         let session: TerminalSession
         if let existing = sessions.last(where: {
@@ -764,7 +1012,15 @@ final class SessionManager: ObservableObject {
             session = TerminalSession(host: host)
             sessions.append(session)
         }
-        try await session.connect(state: state, passwordOverride: passwordOverride)
+        attachRestoreTracking(session)
+        do {
+            try await session.connect(state: state, passwordOverride: passwordOverride)
+        } catch {
+            // 连接失败（含指纹待确认）会话仍在列表里，同样留恢复快照。
+            scheduleRestoreSave(immediate: true)
+            throw error
+        }
+        scheduleRestoreSave(immediate: true)
         // 连接成功后才切到会话页：失败（含指纹待确认）时留在当前页，
         // 保证主机页的信任 Alert 能正常弹出。
         if activate { activeSessionID = session.id }
@@ -773,11 +1029,107 @@ final class SessionManager: ObservableObject {
 
     @MainActor
     func closeSession(_ session: TerminalSession) async {
+        restoreSaveSuppressed = false
         await session.close()
         sessions.removeAll { $0.id == session.id }
+        if splitSessionID == session.id { splitSessionID = nil }
         if activeSessionID == session.id {
             activeSessionID = sessions.last?.id
         }
+        // 用户显式关闭的会话不进恢复列表，立即落盘（含空列表）。
+        scheduleRestoreSave(immediate: true)
+    }
+
+    // MARK: - 会话恢复（项18）
+
+    private func attachRestoreTracking(_ session: TerminalSession) {
+        session.onRestoreDirty = { [weak self] in
+            self?.scheduleRestoreSave()
+        }
+    }
+
+    /// 启动时恢复会话列表：只重建已断开占位（主机已删除则跳过），
+    /// 绝不自动连接、绝不自动执行命令；用户点重连才走
+    /// Keychain 凭据 + 生物识别门 + tmux/工作目录恢复。
+    /// - Returns: 恢复的会话数。
+    @MainActor
+    @discardableResult
+    func restoreSessions(state: AppState) -> Int {
+        appState = state
+        guard !didAttemptRestore else { return 0 }
+        didAttemptRestore = true
+        guard state.settings.sessionRestoreEnabled,
+              let archive = SessionRestoreStore.load() else { return 0 }
+        var restoredCount = 0
+        for snapshot in archive.sessions {
+            guard !sessions.contains(where: { $0.id == snapshot.id }),
+                  let host = state.host(id: snapshot.hostID) else { continue }
+            let session = TerminalSession(
+                host: host, restored: snapshot,
+                restoredMarker: L10n.t("session.restore.marker"))
+            attachRestoreTracking(session)
+            sessions.append(session)
+            restoredCount += 1
+        }
+        if let active = archive.activeSessionID,
+           sessions.contains(where: { $0.id == active }) {
+            activeSessionID = active
+        }
+        if let split = archive.splitSessionID,
+           split != activeSessionID,
+           sessions.contains(where: { $0.id == split }) {
+            splitSessionID = split
+        }
+        return restoredCount
+    }
+
+    /// 节流落盘：输出高频触发时合并，2.5 秒后写一次；
+    /// immediate 用于进后台 / 会话增删等必须马上落盘的时机。
+    func scheduleRestoreSave(immediate: Bool = false) {
+        guard let appState, appState.settings.sessionRestoreEnabled,
+              !restoreSaveSuppressed else { return }
+        if immediate {
+            restoreSaveWorkItem?.cancel()
+            restoreSavePending = false
+            saveRestoreSnapshotNow()
+            return
+        }
+        // 已有待落盘任务则不顺延：持续输出时也能每 2.5 秒落一次，
+        // 被杀时最多丢最近约 2.5 秒输出。
+        guard !restoreSavePending else { return }
+        restoreSavePending = true
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.restoreSavePending = false
+            self?.saveRestoreSnapshotNow()
+        }
+        restoreSaveWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: workItem)
+    }
+
+    func saveRestoreSnapshotNow() {
+        guard let appState, appState.settings.sessionRestoreEnabled,
+              !restoreSaveSuppressed else { return }
+        let archive = SessionRestoreArchive(
+            savedAt: Date(),
+            sessions: sessions.map { $0.restoreSnapshot() },
+            activeSessionID: activeSessionID,
+            splitSessionID: splitSessionID)
+        SessionRestoreStore.save(archive)
+    }
+
+    /// 设置页清除恢复数据：删沙盒 JSON 并暂停落盘（见 suppressed 说明）。
+    func clearRestoreData() {
+        restoreSaveWorkItem?.cancel()
+        restoreSavePending = false
+        restoreSaveSuppressed = true
+        SessionRestoreStore.clear()
+    }
+
+    /// 重新开启恢复开关后恢复落盘并立即保存当前会话。
+    func resumeRestoreSaving(state: AppState) {
+        appState = state
+        restoreSaveSuppressed = false
+        scheduleRestoreSave(immediate: true)
     }
 
     func session(id: UUID?) -> TerminalSession? {

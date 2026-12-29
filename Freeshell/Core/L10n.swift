@@ -1,8 +1,10 @@
 import Foundation
 import SwiftUI
+import FreeshellKit
 
-/// 应用内双语：简体中文 + English，默认跟随系统，设置里可手动切换并立即生效。
-/// iOS 14 兼容实现：zh-Hans.lproj / en.lproj 的 Localizable.strings + 自定义 bundle 查找。
+/// 应用内三语：简体中文 + 繁體中文 + English，默认跟随系统，设置里可手动切换并立即生效。
+/// iOS 14 兼容实现：zh-Hans.lproj / zh-Hant.lproj / en.lproj 的
+/// Localizable.strings + 自定义 bundle 查找。
 final class LanguageManager: ObservableObject {
     @Published var language: String = "system" {
         didSet { rebuildBundle() }
@@ -12,13 +14,7 @@ final class LanguageManager: ObservableObject {
     init() { rebuildBundle() }
 
     var effectiveCode: String {
-        switch language {
-        case "zh-Hans": return "zh-Hans"
-        case "en": return "en"
-        default:
-            let preferred = Locale.preferredLanguages.first ?? "en"
-            return preferred.hasPrefix("zh") ? "zh-Hans" : "en"
-        }
+        SharedSettings.effectiveLanguageCode(selection: language)
     }
 
     private func rebuildBundle() {

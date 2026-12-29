@@ -51,7 +51,7 @@ struct MonitorView: View {
                                    icon: "antenna.radiowaves.left.and.right",
                                    tint: Color(red: 0.0, green: 0.58, blue: 0.55))
                         MetricCard(title: lm.t("monitor.uptime"),
-                                   value: FreeshellFormat.duration(seconds: snap.uptimeSeconds),
+                                   value: FreeshellFormat.duration(seconds: snap.uptimeSeconds, locale: Locale(identifier: lm.effectiveCode)),
                                    percent: nil,
                                    subtitle: lm.tf("monitor.processes.count", snap.processCount),
                                    icon: "clock", tint: .pink)

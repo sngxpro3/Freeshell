@@ -31,6 +31,7 @@ struct SettingsView: View {
     @State private var conflictResolutions: [UUID: Bool] = [:]
     @State private var updateInfo: UpdateChecker.ReleaseInfo?
     @State private var checkingUpdate = false
+    @State private var showClearRestoreConfirm = false
 
     var body: some View {
         NavigationView {
@@ -64,6 +65,7 @@ struct SettingsView: View {
                         })) {
                         Text(lm.t("settings.language.system")).tag("system")
                         Text("简体中文").tag("zh-Hans")
+                        Text("繁體中文").tag("zh-Hant")
                         Text("English").tag("en")
                     }
                 }
@@ -196,6 +198,31 @@ struct SettingsView: View {
                                     .requestAuthorization(options: [.alert, .sound]) { _, _ in }
                             }
                         }))
+                    Toggle(lm.t("settings.paste.protection"), isOn: Binding(
+                        get: { state.settings.pasteProtectionEnabled },
+                        set: { state.settings.pasteProtectionEnabled = $0; state.save() }))
+                    Text(lm.t("settings.paste.protection.note"))
+                        .font(.caption).foregroundColor(.secondary)
+                    Toggle(lm.t("settings.paste.bracketed"), isOn: Binding(
+                        get: { state.settings.bracketedPasteEnabled },
+                        set: { state.settings.bracketedPasteEnabled = $0; state.save() }))
+                    Text(lm.t("settings.paste.bracketed.note"))
+                        .font(.caption).foregroundColor(.secondary)
+                    Toggle(lm.t("settings.osc52.write"), isOn: Binding(
+                        get: { state.settings.osc52WriteEnabled },
+                        set: { state.settings.osc52WriteEnabled = $0; state.save() }))
+                    Text(lm.t("settings.osc52.write.note"))
+                        .font(.caption).foregroundColor(.secondary)
+                    Toggle(lm.t("settings.osc52.read"), isOn: Binding(
+                        get: { state.settings.osc52ReadEnabled },
+                        set: { state.settings.osc52ReadEnabled = $0; state.save() }))
+                    Text(lm.t("settings.osc52.read.note"))
+                        .font(.caption).foregroundColor(.secondary)
+                    Toggle(lm.t("settings.inline.images"), isOn: Binding(
+                        get: { state.settings.inlineImagesEnabled },
+                        set: { state.settings.inlineImagesEnabled = $0; state.save() }))
+                    Text(lm.t("settings.inline.images.note"))
+                        .font(.caption).foregroundColor(.secondary)
                 }
                 Section(header: FSSectionHeader(title: lm.t("settings.connection"),
                                                 icon: "antenna.radiowaves.left.and.right",
@@ -253,6 +280,51 @@ struct SettingsView: View {
                                     .requestAuthorization(options: [.alert, .sound]) { _, _ in }
                             }
                         }))
+                }
+                Section(header: FSSectionHeader(title: lm.t("settings.restore.title"),
+                                                icon: "clock.arrow.circlepath",
+                                                tint: .purple),
+                        footer: Text(lm.t("settings.restore.note"))) {
+                    Toggle(lm.t("settings.restore.enabled"), isOn: Binding(
+                        get: { state.settings.sessionRestoreEnabled },
+                        set: { enabled in
+                            state.settings.sessionRestoreEnabled = enabled
+                            state.save()
+                            if enabled {
+                                sessions.resumeRestoreSaving(state: state)
+                            } else {
+                                // 关闭即清除已保存快照，不留回滚文本。
+                                sessions.clearRestoreData()
+                            }
+                        }))
+                    Button(action: { showClearRestoreConfirm = true }) {
+                        Label(lm.t("settings.restore.clear"),
+                              systemImage: "trash")
+                            .foregroundColor(.red)
+                    }
+                    Text(lm.tf("settings.restore.saved",
+                               sessions.sessions.count))
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                Section(header: FSSectionHeader(title: lm.t("settings.shortcuts.title"),
+                                                icon: "keyboard", tint: .gray),
+                        footer: Text(lm.t("settings.shortcuts.note"))) {
+                    ForEach(shortcutRows, id: \.0) { row in
+                        HStack {
+                            Text(row.0)
+                                .font(.system(.caption, design: .monospaced))
+                                .frame(width: 92, alignment: .leading)
+                            Text(lm.t(row.1)).font(.caption)
+                                .foregroundColor(.secondary)
+                            Spacer()
+                        }
+                    }
+                    if WindowIntentStore.supportsMultipleWindows {
+                        Button(action: { WindowIntentStore.open(.hosts) }) {
+                            Label(lm.t("window.open.new"),
+                                  systemImage: "plus.rectangle.on.rectangle")
+                        }
+                    }
                 }
                 Section(header: FSSectionHeader(title: lm.t("keys.title"), icon: "key.fill", tint: .orange)) {
                     Button(action: { showKeys = true }) {
@@ -452,6 +524,15 @@ struct SettingsView: View {
                     }
                 }
             }
+            .alert(isPresented: $showClearRestoreConfirm) {
+                Alert(title: Text(lm.t("settings.restore.clear.title")),
+                      message: Text(lm.t("settings.restore.clear.message")),
+                      primaryButton: .destructive(Text(lm.t("common.delete"))) {
+                          sessions.clearRestoreData()
+                          infoText = lm.t("settings.restore.cleared")
+                      },
+                      secondaryButton: .cancel(Text(lm.t("common.cancel"))))
+            }
             .alert(isPresented: Binding(get: { alertText != nil || infoText != nil },
                                          set: { if !$0 { alertText = nil; infoText = nil } })) {
                 Alert(title: Text(alertText != nil ? lm.t("common.error") : lm.t("common.done")),
@@ -460,6 +541,25 @@ struct SettingsView: View {
             }
         }
         .navigationViewStyle(StackNavigationViewStyle())
+    }
+
+    /// 外接键盘快捷键清单（与 TerminalScreen / RootView 实现保持一致）。
+    private var shortcutRows: [(String, String)] {
+        [
+            ("⌘N", "settings.shortcuts.newWindow"),
+            ("⌘⇧N", "settings.shortcuts.newWindowHosts"),
+            ("⌘T", "settings.shortcuts.newSession"),
+            ("⌘W", "settings.shortcuts.closeSession"),
+            ("⌘1-9", "settings.shortcuts.switchSession"),
+            ("⌘F", "settings.shortcuts.find"),
+            ("⌘,", "settings.shortcuts.settings"),
+            ("⌘D", "settings.shortcuts.split"),
+            ("⌘E", "settings.shortcuts.snippets"),
+            ("⌘+ / ⌘-", "settings.shortcuts.fontSize"),
+            ("⌘0", "settings.shortcuts.fontReset"),
+            ("⌘⇧H", "settings.shortcuts.hosts"),
+            ("⌘⇧S", "settings.shortcuts.snippetsTab")
+        ]
     }
 
     private func exportConfig() {

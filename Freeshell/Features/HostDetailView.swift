@@ -25,19 +25,27 @@ struct HostDetailView: View {
                 Text(lm.t("detail.forward")).tag(3)
             }
             .pickerStyle(SegmentedPickerStyle())
+            .frame(maxWidth: 640)
             .padding(10)
 
             if let session, session.state == .connected || segment == 0 {
-                Group {
-                    if segment == 0 {
-                        TerminalScreen(session: session, onOpenMonitor: { segment = 2 }, onOpenSFTP: { segment = 1 })
-                    } else if segment == 1 {
-                        SFTPView(service: sftp, hostID: host.id)
-                            .environmentObject(state)
-                    } else if segment == 2 {
-                        MonitorView(service: monitor, connection: session.connection)
+                // 项12 宽屏（iPad 横屏 / Duo 展开 / 外接屏 ≥1024pt）：
+                // 终端与监控/SFTP/转发并排，边看输出边操作；
+                // 窄屏 / 折叠竖屏保持分段全屏。resize 只换布局，
+                // 会话对象不变、不重连。
+                GeometryReader { geo in
+                    if geo.size.width >= 1024, segment != 0 {
+                        HStack(spacing: 0) {
+                            TerminalScreen(session: session,
+                                           onOpenMonitor: { segment = 2 },
+                                           onOpenSFTP: { segment = 1 })
+                                .frame(width: geo.size.width * 0.56)
+                            Divider()
+                            detailPanel(session: session)
+                                .frame(maxWidth: .infinity)
+                        }
                     } else {
-                        ForwardView(host: host, service: forwarding, connection: session.connection)
+                        detailPanel(session: session)
                     }
                 }
             } else {
@@ -77,6 +85,22 @@ struct HostDetailView: View {
                                      set: { if !$0 { errorText = nil } })) {
             Alert(title: Text(lm.t("common.error")), message: Text(errorText ?? ""),
                   dismissButton: .default(Text(lm.t("common.ok"))))
+        }
+    }
+
+    @ViewBuilder
+    private func detailPanel(session: TerminalSession) -> some View {
+        if segment == 0 {
+            TerminalScreen(session: session, onOpenMonitor: { segment = 2 },
+                           onOpenSFTP: { segment = 1 })
+        } else if segment == 1 {
+            SFTPView(service: sftp, hostID: host.id)
+                .environmentObject(state)
+        } else if segment == 2 {
+            MonitorView(service: monitor, connection: session.connection)
+        } else {
+            ForwardView(host: host, service: forwarding,
+                        connection: session.connection)
         }
     }
 
@@ -206,6 +230,7 @@ struct ForwardView: View {
             }
         }
         .listStyle(InsetGroupedListStyle())
+        .fsContentWidth(820)
     }
 
     @ViewBuilder

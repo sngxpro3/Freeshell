@@ -1,6 +1,6 @@
 import Foundation
 
-/// 面向用户的数值格式化，中英双语（首版简体中文 + English）。
+/// 面向用户的数值格式化，三语（简体中文 + 繁體中文 + English）。
 /// 所有函数接受 locale 参数；中文 locale 用 天/小时/分钟/秒，英文用 d/h/m/s 或全称；
 /// 字节单位 B/KB/MB/GB/TB 两语言相同，速率统一 "/s" 后缀。
 public enum FreeshellFormat {
@@ -8,6 +8,16 @@ public enum FreeshellFormat {
     /// 是否中文 locale（zh / zh-Hans / zh-Hant 等）。
     public static func isChinese(_ locale: Locale) -> Bool {
         (locale.languageCode ?? "").lowercased() == "zh"
+    }
+
+    /// 是否繁体中文 locale（zh-Hant 及 zh-TW / zh-HK / zh-MO）。
+    public static func isTraditionalChinese(_ locale: Locale) -> Bool {
+        guard isChinese(locale) else { return false }
+        let identifier = locale.identifier.lowercased()
+        return identifier.contains("hant") || identifier.contains("_tw")
+            || identifier.contains("_hk") || identifier.contains("_mo")
+            || identifier.contains("-tw") || identifier.contains("-hk")
+            || identifier.contains("-mo")
     }
 
     /// 字节数，如 "512 B"、"1.5 KB"、"2.3 GB"。1024 进制，保留 1 位小数（整数去掉 .0）。
@@ -52,6 +62,7 @@ public enum FreeshellFormat {
         let minutes = (total % 3600) / 60
         let secs = total % 60
         let zh = isChinese(locale)
+        let hant = isTraditionalChinese(locale)
 
         func part(_ value: Int, zhUnit: String, enShort: String, enLong: String) -> String {
             if zh { return compact ? "\(value)\(zhUnit)" : "\(value) \(zhUnit)" }
@@ -61,8 +72,8 @@ public enum FreeshellFormat {
 
         var parts: [String] = []
         if days > 0 { parts.append(part(days, zhUnit: "天", enShort: "d", enLong: "day")) }
-        if hours > 0 { parts.append(part(hours, zhUnit: "小时", enShort: "h", enLong: "hour")) }
-        if minutes > 0 { parts.append(part(minutes, zhUnit: "分钟", enShort: "m", enLong: "minute")) }
+        if hours > 0 { parts.append(part(hours, zhUnit: hant ? "小時" : "小时", enShort: "h", enLong: "hour")) }
+        if minutes > 0 { parts.append(part(minutes, zhUnit: hant ? "分鐘" : "分钟", enShort: "m", enLong: "minute")) }
         if parts.isEmpty || (days == 0 && hours == 0 && secs > 0) {
             parts.append(part(secs, zhUnit: "秒", enShort: "s", enLong: "second"))
         }

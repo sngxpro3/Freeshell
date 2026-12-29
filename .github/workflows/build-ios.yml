@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Publish Release v1.0.5 with IPA + SHA256"
+        description: "Publish Release v1.0.6 with IPA + SHA256"
         type: boolean
         default: false
   push:
@@ -93,7 +93,7 @@ jobs:
           ls "$APP_PATH"/AppIcon*.png
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons' "$APP_PATH/Info.plist"
           echo "--- localizations ---"
-          ls -d "$APP_PATH/zh-Hans.lproj" "$APP_PATH/en.lproj"
+          ls -d "$APP_PATH/zh-Hans.lproj" "$APP_PATH/zh-Hant.lproj" "$APP_PATH/en.lproj"
           ls "$APP_PATH/PlugIns/FreeshellWidget.appex"
           mkdir -p Payload dist
           cp -R "$APP_PATH" Payload/
@@ -111,16 +111,16 @@ jobs:
             dist/Freeshell.ipa.sha256
           if-no-files-found: error
 
-      - name: Publish Release v1.0.5
+      - name: Publish Release v1.0.6
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && matrix.runner == 'macos-26' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0.5 >/dev/null 2>&1; then
-            echo "Release v1.0.5 exists, uploading assets with --clobber"
-            gh release upload v1.0.5 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 --clobber
+          if gh release view v1.0.6 >/dev/null 2>&1; then
+            echo "Release v1.0.6 exists, uploading assets with --clobber"
+            gh release upload v1.0.6 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 --clobber
           else
-            gh release create v1.0.5 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 \
-              --title "Freeshell v1.0.5" \
-              --notes "v1.0.5：命令一键条横滑修复、已知主机管理（查看/删除/导入导出/冲突新旧对比）、每主机生物识别（Face ID/Touch ID，失败回退 PIN/设备密码）、监控告警汇总（CPU/内存/磁盘合并通知+冷却）、历史 CSV/JSON 导出、自定义监控命令卡片；Fork SSH 库立项评估见 docs/fork-ssh-evaluation.md。未签名 IPA，需自行签名。最低 iOS 14.0。v1.0.5: command bar scrolling fix, known hosts management, per-host biometrics, aggregated monitor alerts, history export, custom monitor cards. Unsigned IPA. Minimum iOS 14.0."
+            gh release create v1.0.6 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 \
+              --title "Freeshell v1.0.6" \
+              --notes "v1.0.6：一键条箭头误触根治、iPad/外接屏多窗口与快捷键、粘贴保护与 bracketed paste、OSC 52 剪贴板同步、会话恢复、片段包分享导入、终端内联图片预览、繁體中文。未签名 IPA，需自行签名。最低 iOS 14.0。v1.0.6: command-bar mis-tap fix, iPad/external display, paste guard, OSC 52, session restore, snippet packs, inline images, Traditional Chinese. Unsigned IPA. Minimum iOS 14.0."
           fi

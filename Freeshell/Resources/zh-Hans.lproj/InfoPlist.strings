@@ -2,4 +2,4 @@
 "NSLocalNetworkUsageDescription" = "连接局域网内的服务器并测量延迟";
 "CFBundleDisplayName" = "Freeshell";
 "NSCameraUsageDescription" = "扫描主机二维码以导入其配置";
-"NSPhotoLibraryAddUsageDescription" = "保存频道二维码到相册";
+"NSPhotoLibraryAddUsageDescription" = "保存图片（频道二维码、终端内联图片）到相册";

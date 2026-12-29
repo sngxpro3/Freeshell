@@ -1,9 +1,15 @@
 import SwiftUI
 import UIKit
+import Combine
+import ImageIO
 import SwiftTerm
 import FreeshellKit
 
-/// 带 ⌘ 快捷键的终端视图：⌘T 新会话、⌘W 关闭、⌘1-9 切会话（外接键盘）。
+/// 带 ⌘ 快捷键的终端视图（外接键盘，项12）：⌘N 新窗口打开本会话
+/// （不支持多窗口时回退同主机新会话）、⌘T 新会话、⌘W 关闭、
+/// ⌘1-9 切会话、⌘F 查找、⌘, 设置、⌘D 分屏、⌘E 片段、
+/// ⌘+/⌘-/⌘0 字号。刻意不占用 ⌘C/⌘V/⌘A（SwiftTerm 复制粘贴全选）
+/// 与 Ctrl 系终端控制键，互不冲突。
 /// 另接管：滚动手感调优、OSC 8 链接点按、长按菜单（复制/粘贴/分享/SFTP）、
 /// 查找全部命中高亮覆盖层。选区拖拽手柄为 SwiftTerm 内置（双击选词/三击选行/
 /// 长按 Select 后出现，拖动 start/end 手柄经 panSelectionHandler 扩展选区），
@@ -12,12 +18,23 @@ final class FreeshellTerminalView: TerminalView {
     var onNewSession: (() -> Void)?
     var onCloseSession: (() -> Void)?
     var onSelectSession: ((Int) -> Void)?
+    var onNewWindow: (() -> Void)?
+    var onFind: (() -> Void)?
+    var onOpenSettings: ((String?) -> Void)?
+    var onToggleSplit: (() -> Void)?
+    var onSnippets: (() -> Void)?
+    var onFontSizeDelta: ((Double) -> Void)?
+    var onFontSizeReset: (() -> Void)?
     /// 长按回调（point 为内容坐标）。SwiftTerm 内置长按菜单只有
     /// Copy/Paste/Select/Select All，且 showContextMenu 每次清空 menuItems、
     /// canPerformAction 非 open 无法在应用模块覆写，自定义项（分享/SFTP）
     /// 塞不进去，故禁用内置长按手势、改由宿主弹菜单；无选区时菜单里
     /// 的「选择文本」再走 showStandardContextMenu 保留内置选词流程。
     var onLongPress: ((CGPoint) -> Void)?
+    /// 粘贴入口拦截（编辑菜单/Cmd+V/长按菜单/符号行粘贴键统一经
+    /// paste(_:) 进来）：宿主做粘贴保护判定后自行发送，不走
+    /// SwiftTerm 自带 paste（其 bracketed 包裹与保护确认无法协调）。
+    var onPasteRequest: (() -> Void)?
 
     private let searchOverlay = SearchHighlightOverlayView()
 
@@ -64,6 +81,14 @@ final class FreeshellTerminalView: TerminalView {
         searchOverlay.isHidden = true
         searchOverlay.backgroundColor = .clear
         addSubview(searchOverlay)
+    }
+
+    override func paste(_ sender: Any?) {
+        if let onPasteRequest {
+            onPasteRequest()
+        } else {
+            super.paste(sender)
+        }
     }
 
     @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
@@ -201,10 +226,21 @@ final class FreeshellTerminalView: TerminalView {
 
     override var keyCommands: [UIKeyCommand]? {
         var commands = super.keyCommands ?? []
-        commands.append(UIKeyCommand(input: "t", modifierFlags: .command,
-                                     action: #selector(handleNewSession)))
-        commands.append(UIKeyCommand(input: "w", modifierFlags: .command,
-                                     action: #selector(handleCloseSession)))
+        func add(_ input: String, _ action: Selector) {
+            commands.append(UIKeyCommand(input: input, modifierFlags: .command,
+                                         action: action))
+        }
+        add("n", #selector(handleNewWindow))
+        add("t", #selector(handleNewSession))
+        add("w", #selector(handleCloseSession))
+        add("f", #selector(handleFind))
+        add(",", #selector(handleOpenSettings))
+        add("d", #selector(handleToggleSplit))
+        add("e", #selector(handleSnippets))
+        add("+", #selector(handleFontBigger))
+        add("=", #selector(handleFontBigger))
+        add("-", #selector(handleFontSmaller))
+        add("0", #selector(handleFontReset))
         for digit in 1...9 {
             commands.append(UIKeyCommand(input: String(digit), modifierFlags: .command,
                                          action: #selector(handleSelectSession(_:))))
@@ -212,8 +248,21 @@ final class FreeshellTerminalView: TerminalView {
         return commands
     }
 
+    @objc private func handleNewWindow() {
+        // 门控在宿主：支持多窗口开新窗口，否则回退同主机新会话。
+        if let onNewWindow { onNewWindow() } else { onNewSession?() }
+    }
     @objc private func handleNewSession() { onNewSession?() }
     @objc private func handleCloseSession() { onCloseSession?() }
+    @objc private func handleFind() { onFind?() }
+    @objc private func handleOpenSettings() {
+        onOpenSettings?(window?.windowScene?.session.persistentIdentifier)
+    }
+    @objc private func handleToggleSplit() { onToggleSplit?() }
+    @objc private func handleSnippets() { onSnippets?() }
+    @objc private func handleFontBigger() { onFontSizeDelta?(1) }
+    @objc private func handleFontSmaller() { onFontSizeDelta?(-1) }
+    @objc private func handleFontReset() { onFontSizeReset?() }
     @objc private func handleSelectSession(_ sender: UIKeyCommand) {
         if let input = sender.input, let digit = Int(input) {
             onSelectSession?(digit - 1)
@@ -270,12 +319,20 @@ struct TerminalRepresentable: UIViewRepresentable {
     var onNewSession: (() -> Void)?
     var onCloseSession: (() -> Void)?
     var onSelectSession: ((Int) -> Void)?
+    var onNewWindow: (() -> Void)?
+    var onFind: (() -> Void)?
+    var onOpenSettings: ((String?) -> Void)?
+    var onToggleSplit: (() -> Void)?
+    var onSnippets: (() -> Void)?
+    var onFontSizeDelta: ((Double) -> Void)?
+    var onFontSizeReset: (() -> Void)?
     var onLongPress: ((CGPoint) -> Void)?
     /// 新输出到达（查找高亮防抖刷新用）。
     var onOutputActivity: (() -> Void)?
     /// OSC 8 file:// 链接 → 在 SFTP 打开该路径。
     var onOpenFilePath: ((String) -> Void)?
     var onLinkFailed: (() -> Void)?
+    var onPasteRequest: (() -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(session: session) }
 
@@ -286,16 +343,14 @@ struct TerminalRepresentable: UIViewRepresentable {
         context.coordinator.onOpenFilePath = onOpenFilePath
         context.coordinator.onLinkFailed = onLinkFailed
         view.onLongPress = onLongPress
+        view.onPasteRequest = onPasteRequest
+        wireKeyCommands(view)
         applyTheme(to: view, coordinator: context.coordinator, force: true)
         view.font = terminalFont(size: fontSize)
         view.inputAccessoryView = nil
         context.coordinator.terminalView = view
         session.terminalView = view
-        let onOutputActivity = onOutputActivity
-        session.onOutput = { [weak view] bytes in
-            view?.feed(byteArray: bytes)
-            onOutputActivity?()
-        }
+        subscribe(view: view, coordinator: context.coordinator)
         if !session.outputBuffer.isEmpty {
             view.feed(byteArray: ArraySlice(session.outputBuffer))
         }
@@ -308,23 +363,50 @@ struct TerminalRepresentable: UIViewRepresentable {
         context.coordinator.onBroadcast = onBroadcast
         context.coordinator.onOpenFilePath = onOpenFilePath
         context.coordinator.onLinkFailed = onLinkFailed
-        view.onNewSession = onNewSession
-        view.onCloseSession = onCloseSession
-        view.onSelectSession = onSelectSession
         view.onLongPress = onLongPress
+        view.onPasteRequest = onPasteRequest
+        wireKeyCommands(view)
         applyTheme(to: view, coordinator: context.coordinator, force: false)
         applyCursorStyle(to: view, coordinator: context.coordinator, force: false)
         let font = terminalFont(size: fontSize)
         if view.font.pointSize != font.pointSize || view.font.fontName != font.fontName {
             view.font = font
         }
-        if session.terminalView !== view {
+        // 多窗口同会话：terminalView 指向 key window 的视图，
+        // 非焦点窗口的 update 不抢占键盘条/查找目标。
+        if view.window?.isKeyWindow == true || session.terminalView == nil {
             session.terminalView = view
-            let onOutputActivity = onOutputActivity
-            session.onOutput = { [weak view] bytes in
-                view?.feed(byteArray: bytes)
-                onOutputActivity?()
-            }
+        }
+        subscribe(view: view, coordinator: context.coordinator)
+    }
+
+    static func dismantleUIView(_ view: FreeshellTerminalView,
+                                coordinator: Coordinator) {
+        coordinator.session.removeOutputSubscriber(coordinator.subscriberID)
+        if coordinator.session.terminalView === view {
+            coordinator.session.terminalView = nil
+        }
+    }
+
+    private func wireKeyCommands(_ view: FreeshellTerminalView) {
+        view.onNewSession = onNewSession
+        view.onCloseSession = onCloseSession
+        view.onSelectSession = onSelectSession
+        view.onNewWindow = onNewWindow
+        view.onFind = onFind
+        view.onOpenSettings = onOpenSettings
+        view.onToggleSplit = onToggleSplit
+        view.onSnippets = onSnippets
+        view.onFontSizeDelta = onFontSizeDelta
+        view.onFontSizeReset = onFontSizeReset
+    }
+
+    /// 输出多路订阅：每个终端视图一份，窗口关闭时 dismantle 注销。
+    private func subscribe(view: FreeshellTerminalView, coordinator: Coordinator) {
+        let onOutputActivity = onOutputActivity
+        session.addOutputSubscriber(coordinator.subscriberID) { [weak view] bytes in
+            view?.feed(byteArray: bytes)
+            onOutputActivity?()
         }
     }
 
@@ -381,6 +463,7 @@ struct TerminalRepresentable: UIViewRepresentable {
 
     final class Coordinator: NSObject, TerminalViewDelegate {
         let session: TerminalSession
+        let subscriberID = UUID()
         weak var terminalView: TerminalView?
         var onBroadcast: (([UInt8]) -> Void)?
         var onOpenFilePath: ((String) -> Void)?
@@ -439,11 +522,11 @@ struct TerminalRepresentable: UIViewRepresentable {
         func bell(source: TerminalView) {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
         }
-        func clipboardCopy(source: TerminalView, content: Data) {
-            if let text = String(data: content, encoding: .utf8) {
-                UIPasteboard.general.string = text
-            }
-        }
+        // OSC 52 / OSC 1337 已在会话层扫描器解析并从字节流剥离，
+        // 设置开关与大小限制都在那里执行；SwiftTerm 自带回调若再
+        // 写剪贴板会绕过开关与上限，故这里一律不处理（查询响应
+        // 同样只由扫描器路径按开关回送）。
+        func clipboardCopy(source: TerminalView, content: Data) {}
         func clipboardRead(source: TerminalView) -> Data? { nil }
         func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
         func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
@@ -524,6 +607,13 @@ struct TerminalDevicePrefs: Codable {
     }
 }
 
+/// 待确认粘贴（粘贴保护预览 sheet 的 item）。
+struct PendingPaste: Identifiable {
+    let id = UUID()
+    var text: String
+    var assessment: PasteGuard.Assessment
+}
+
 struct TerminalScreen: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var sessions: SessionManager
@@ -532,6 +622,8 @@ struct TerminalScreen: View {
     /// 在主机详情页内嵌时由父视图提供：切到监控 / 文件分段。独立会话页为 nil，走弹窗。
     var onOpenMonitor: (() -> Void)?
     var onOpenSFTP: (() -> Void)?
+    /// 分屏非焦点窗格隐藏键盘条（项12），默认显示。
+    var showsKeyboardBar: Bool = true
 
     @State private var fontSize: Double = 13
     @State private var pinchBaseFont: Double?
@@ -561,6 +653,9 @@ struct TerminalScreen: View {
     @State private var showSymbolRow = true
     @State private var recentSnippetIDs: [String] = []
     @State private var findRefreshWorkItem: DispatchWorkItem?
+    // 粘贴保护预览 / 内联图片详情
+    @State private var pendingPaste: PendingPaste?
+    @State private var selectedImageEntry: TerminalImageEntry?
 
     var theme: TerminalTheme {
         let liveHost = state.host(id: session.host.id) ?? session.host
@@ -592,10 +687,30 @@ struct TerminalScreen: View {
                             sessions.activeSessionID = sessions.sessions[index].id
                         }
                     },
+                    onNewWindow: { openInNewWindow() },
+                    onFind: { showFind = true },
+                    onOpenSettings: { sceneID in
+                        var info: [String: Any] = [:]
+                        if let sceneID { info["sceneID"] = sceneID }
+                        NotificationCenter.default.post(
+                            name: .freeshellOpenSettings, object: nil,
+                            userInfo: info)
+                    },
+                    onToggleSplit: { toggleSplit() },
+                    onSnippets: { showSnippets = true },
+                    onFontSizeDelta: { delta in
+                        fontSize = min(24, max(9, fontSize + delta))
+                        saveFontSizeForHost()
+                    },
+                    onFontSizeReset: {
+                        fontSize = state.settings.defaultFontSize
+                        saveFontSizeForHost()
+                    },
                     onLongPress: { point in presentTermMenu(at: point) },
                     onOutputActivity: { scheduleFindRefresh() },
                     onOpenFilePath: { path in openSFTPPath(path) },
-                    onLinkFailed: { showToast(lm.t("term.link.failed")) })
+                    onLinkFailed: { showToast(lm.t("term.link.failed")) },
+                    onPasteRequest: { requestPaste() })
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, CGFloat(state.settings.terminalHorizontalPadding))
                     .padding(.bottom, 6)
@@ -611,7 +726,13 @@ struct TerminalScreen: View {
                         .padding(.bottom, 14)
                 }
             }
+            if !session.inlineImages.isEmpty {
+                inlineImageStrip
+            }
             keyboardBar
+            if showsKeyboardBar {
+                keyboardBar
+            }
         }
         .navigationBarTitle(session.title, displayMode: .inline)
         .navigationBarItems(trailing: HStack(spacing: 16) {
@@ -642,6 +763,18 @@ struct TerminalScreen: View {
                 }
                 Button(action: newSessionSameHost) {
                     Label(lm.t("terminal.session.new"), systemImage: "plus.rectangle.on.rectangle")
+                }
+                if WindowIntentStore.supportsMultipleWindows {
+                    Button(action: openInNewWindow) {
+                        Label(lm.t("window.open.session"),
+                              systemImage: "rectangle.on.rectangle")
+                    }
+                    Button(action: {
+                        WindowIntentStore.open(.host(session.host.id))
+                    }) {
+                        Label(lm.t("window.open.host"),
+                              systemImage: "plus.rectangle.on.rectangle")
+                    }
                 }
                 Button(action: toggleSplit) {
                     Label(lm.t(sessions.splitSessionID == nil
@@ -680,6 +813,16 @@ struct TerminalScreen: View {
                 showSnippets = false
             }
             .environmentObject(state)
+            .environmentObject(lm)
+        }
+        .sheet(item: $pendingPaste) { pending in
+            pastePreviewSheet(pending)
+        }
+        .sheet(item: $selectedImageEntry) { entry in
+            InlineImageDetailView(entry: entry) {
+                session.removeInlineImage(id: entry.id)
+                selectedImageEntry = nil
+            }
             .environmentObject(lm)
         }
         .sheet(isPresented: $showSelectionShare) {
@@ -747,6 +890,9 @@ struct TerminalScreen: View {
                 devicePrefs.save()
             }
         }
+        .onReceive(session.$lastNotice.compactMap { $0 }) { notice in
+            showToast(notice.text)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .terminalViewControlModifierReset)) { _ in
             ctrlActive = false
         }
@@ -794,6 +940,20 @@ struct TerminalScreen: View {
                 .background(Color.red)
                 .cornerRadius(8)
             }
+            if session.restoredPendingReconnect {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock.arrow.circlepath")
+                    Text(lm.t("session.restore.banner"))
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(lm.t("terminal.reconnect")) {
+                        Task { try? await session.connect(state: state) }
+                    }
+                    .font(.caption.bold())
+                }
+                .foregroundColor(.orange)
+            }
             if state.settings.latencyHUDEnabled {
                 Text(latencyHUDText)
                     .font(.system(.caption2, design: .monospaced))
@@ -822,6 +982,7 @@ struct TerminalScreen: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+        .fsContentWidth(1100)
         .background(Color.secondary.opacity(0.08))
     }
 
@@ -1081,10 +1242,9 @@ struct TerminalScreen: View {
             })
         }
         buttons.append(.default(Text(lm.t("term.menu.paste"))) {
-            // 走 SwiftTerm paste：bracketed paste 包裹 + delegate 转发
-            //（含广播），与符号行粘贴键一致。
+            // 统一走粘贴保护入口（与符号行粘贴键、Cmd+V 一致）。
             session.terminalView?.becomeFirstResponder()
-            session.terminalView?.paste(nil)
+            requestPaste()
         })
         buttons.append(.default(Text(lm.t("term.menu.selectall"))) {
             session.terminalView?.selectAll(nil)
@@ -1184,6 +1344,164 @@ struct TerminalScreen: View {
         }
     }
 
+    // MARK: - 粘贴保护（多行/危险先预览确认，单行普通不打扰）
+
+    /// 全部粘贴入口（符号行粘贴键、长按菜单、编辑菜单/Cmd+V 经
+    /// FreeshellTerminalView.paste 拦截）统一到这里判定。
+    private func requestPaste() {
+        guard let text = UIPasteboard.general.string, !text.isEmpty else {
+            showToast(lm.t("paste.empty"))
+            return
+        }
+        let assessment = PasteGuard.assess(text)
+        if state.settings.pasteProtectionEnabled,
+           assessment.requiresConfirmation {
+            pendingPaste = PendingPaste(text: text, assessment: assessment)
+        } else {
+            performPaste(text)
+        }
+    }
+
+    /// 真正发送粘贴内容：设置开启且远端已启用 DECSET 2004 时
+    /// bracketed 包裹（防逐行执行、剥伪造终止符），否则原样发送。
+    /// 经 sendInput 走 TerminalView.send，广播行为与旧 paste 一致。
+    private func performPaste(_ text: String) {
+        let bracketed = state.settings.bracketedPasteEnabled
+            && session.bracketedPasteActive
+        sendInput(PasteGuard.encodeForTerminal(text, bracketed: bracketed))
+    }
+
+    private func pasteReasonText(_ reason: PasteGuard.Reason) -> String {
+        switch reason {
+        case .multiline(let lineCount):
+            return lm.tf("paste.confirm.multiline", lineCount)
+        case .trailingNewline:
+            return lm.t("paste.confirm.trailing")
+        case .dangerous(let patterns):
+            return lm.tf("paste.confirm.dangerous",
+                         patterns.joined(separator: ", "))
+        case .controlCharacters:
+            return lm.t("paste.confirm.control")
+        case .veryLarge(let characterCount):
+            return lm.tf("paste.confirm.large", characterCount)
+        }
+    }
+
+    private func pastePreviewSheet(_ pending: PendingPaste) -> some View {
+        let bracketed = state.settings.bracketedPasteEnabled
+            && session.bracketedPasteActive
+        return NavigationView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(pending.assessment.reasons.enumerated()),
+                        id: \.offset) { pair in
+                    Label(pasteReasonText(pair.element),
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
+                        .foregroundColor(pending.assessment.isDangerous
+                                         ? .red : .orange)
+                }
+                ScrollView {
+                    Text(String(pending.text.prefix(4000)))
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelectionCompat()
+                }
+                .padding(10)
+                .background(Color(UIColor.secondarySystemBackground))
+                .cornerRadius(8)
+                if pending.text.count > 4000 {
+                    Text(lm.tf("paste.confirm.preview.truncated",
+                               pending.text.count))
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                Text(lm.t(bracketed
+                          ? "paste.confirm.bracketed.note"
+                          : "paste.confirm.raw.note"))
+                    .font(.caption).foregroundColor(.secondary)
+                HStack(spacing: 12) {
+                    Button(lm.t("common.cancel")) { pendingPaste = nil }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Color.secondary.opacity(0.15))
+                        .cornerRadius(8)
+                    Button(action: {
+                        let text = pending.text
+                        pendingPaste = nil
+                        session.terminalView?.becomeFirstResponder()
+                        performPaste(text)
+                    }) {
+                        Text(lm.t("paste.confirm.action"))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(pending.assessment.isDangerous
+                                        ? Color.red : Color.accentColor)
+                            .cornerRadius(8)
+                    }
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+            .padding(16)
+            .navigationBarTitle(lm.t("paste.confirm.title"),
+                                displayMode: .inline)
+        }
+    }
+
+    // MARK: - 内联图片条（OSC 1337，条目展示不遮挡终端/查找/MOTD）
+
+    private var inlineImageStrip: some View {
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(session.inlineImages) { entry in
+                        Button(action: { selectedImageEntry = entry }) {
+                            inlineImageThumbnail(entry)
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+            }
+            Button(action: { session.clearInlineImages() }) {
+                Image(systemName: "trash")
+                    .foregroundColor(.secondary)
+                    .padding(.trailing, 10)
+            }
+            .buttonStyle(PlainButtonStyle())
+            .accessibilityLabel(lm.t("image.strip.clear"))
+        }
+        .background(Color(UIColor.secondarySystemBackground).opacity(0.6))
+    }
+
+    @ViewBuilder
+    private func inlineImageThumbnail(_ entry: TerminalImageEntry) -> some View {
+        VStack(spacing: 2) {
+            if let data = entry.imageData,
+               let thumbnail = InlineImageThumbnail.make(data: data) {
+                Image(uiImage: thumbnail)
+                    .resizable()
+                    .aspectRatio(contentMode: entry.preserveAspectRatio
+                                 ? .fit : .fill)
+                    .frame(width: 52, height: 40)
+                    .clipped()
+                    .cornerRadius(6)
+            } else {
+                Image(systemName: "photo.badge.exclamationmark")
+                    .font(.system(size: 20))
+                    .foregroundColor(.secondary)
+                    .frame(width: 52, height: 40)
+                    .background(Color.secondary.opacity(0.12))
+                    .cornerRadius(6)
+            }
+            Text(entry.name ?? lm.t("image.placeholder"))
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .frame(width: 56)
+        }
+    }
+
     // MARK: - 键盘条
 
     private var keyboardBar: some View {
@@ -1228,6 +1546,10 @@ struct TerminalScreen: View {
                 Color.clear.frame(height: 6)
             }
         }
+        // 宽屏（iPad / 外接屏）键盘条限宽居中，核心键不被拉得过宽；
+        // 终端本体仍全宽以获得更多列数。
+        .frame(maxWidth: 920)
+        .frame(maxWidth: .infinity)
         .background(Color(UIColor.secondarySystemBackground))
     }
 
@@ -1237,9 +1559,10 @@ struct TerminalScreen: View {
     /// 不叠加 Ctrl/Alt 粘滞修饰（命令为字面文本，修饰状态保留给
     /// 下一个软键盘字符，与片段选择器行为一致）。
     private var commandBar: some View {
-        // UIKit UIScrollView 承载：SwiftUI ScrollView + 按键 DragGesture
-        // 在宽标签下会吞掉横滑（右侧片段截断滑不到），UIKit 滚动手势
-        // 与按钮点按由系统仲裁，滚动不误触、全部片段可达。
+        // UIKit UIScrollView 承载整行横向滚动：右端不再放可点击
+        // 箭头（旧版箭头压在片段按钮上，点箭头想滚动等于点按钮，
+        // 实测误触约九成），只保留不可交互边缘渐隐；片段按钮松手
+        // 且位移小于阈值才触发、滑动取消，全部片段可滑到可点。
         ZStack(alignment: .trailing) {
             if commandBarSnippets.isEmpty {
                 Text(lm.t("kbd.commandbar.empty"))
@@ -1258,21 +1581,22 @@ struct TerminalScreen: View {
                     }
                 })
                 .frame(height: 38)
-                HStack(spacing: 0) {
-                    LinearGradient(gradient: Gradient(colors: [
-                        Color(UIColor.secondarySystemBackground).opacity(0),
-                        Color(UIColor.secondarySystemBackground)]),
-                                   startPoint: .leading, endPoint: .trailing)
-                        .frame(width: 26)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .padding(.trailing, 3)
-                        .background(Color(UIColor.secondarySystemBackground))
-                }
-                .allowsHitTesting(false)
+                keyBarEdgeFade
             }
         }
+    }
+
+    /// 一键条/符号行右缘渐隐：纯视觉提示，isUserInteractionEnabled
+    /// 等价的 allowsHitTesting(false) 保证触摸直达其下滚动区；
+    /// 不放箭头图标，避免诱导点按误触其下按键。
+    private var keyBarEdgeFade: some View {
+        LinearGradient(gradient: Gradient(colors: [
+            Color(UIColor.secondarySystemBackground).opacity(0),
+            Color(UIColor.secondarySystemBackground)]),
+                       startPoint: .leading, endPoint: .trailing)
+            .frame(width: 26)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private var commandBarSnippets: [Snippet] {
@@ -1312,26 +1636,15 @@ struct TerminalScreen: View {
         devicePrefs.save()
     }
 
-    /// 符号行：横向滚动，右缘渐隐 + 箭头提示可滚动。按键按下即发
-    ///（ScrollPressKey：70ms 内无横移才发，横滑滚动不误发）。
+    /// 符号行：横向滚动，右缘只有不可交互渐隐提示可滚动（无箭头
+    /// 按钮，避免用户点箭头想滚动却点中其下按键误触）。按键松手
+    /// 且位移小于阈值才触发，滑动取消（见 ScrollableKeyBar）。
     private var symbolRow: some View {
         // 与命令条同一 UIKit 滚动条：横滑与点按系统仲裁，右缘渐隐提示。
         ZStack(alignment: .trailing) {
             ScrollableKeyBar(items: symbolBarItems)
                 .frame(height: 38)
-            HStack(spacing: 0) {
-                LinearGradient(gradient: Gradient(colors: [
-                    Color(UIColor.secondarySystemBackground).opacity(0),
-                    Color(UIColor.secondarySystemBackground)]),
-                               startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 26)
-                Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .padding(.trailing, 3)
-                    .background(Color(UIColor.secondarySystemBackground))
-            }
-            .allowsHitTesting(false)
+            keyBarEdgeFade
         }
     }
 
@@ -1344,7 +1657,7 @@ struct TerminalScreen: View {
         items.append(ScrollableKeyBar.Item(title: "C-z") { sendInput([0x1a]) })
         items.append(ScrollableKeyBar.Item(title: "C-l") { sendInput([0x0c]) })
         items.append(ScrollableKeyBar.Item(title: lm.t("terminal.paste")) {
-            session.terminalView?.paste(nil)
+            requestPaste()
         })
         return items
     }
@@ -1431,6 +1744,14 @@ struct TerminalScreen: View {
         }
     }
 
+    /// ⌘N / 菜单：在新窗口打开本会话（同一会话对象，输出多路订阅）；
+    /// 不支持多窗口（iPhone）时回退同主机新会话。
+    private func openInNewWindow() {
+        if !WindowIntentStore.open(.session(session.id)) {
+            newSessionSameHost()
+        }
+    }
+
     private func newSessionSameHost() {
         let host = state.host(id: session.host.id) ?? session.host
         Task { _ = try? await sessions.openSession(host: host, state: state) }
@@ -1460,8 +1781,9 @@ struct TerminalScreen: View {
     }
 
     /// 键盘条按键。核心行 pressDown=true 按下即发（消除松开触发的体感延迟）；
-    /// 滚动区内（符号行/命令条）scrollPress=true 走 ScrollPressKey：
-    /// 按下后 70ms 内无横移才发，横滑滚动不误发，快速点按松开补发。
+    /// 滚动区内 scrollPress=true 走 ScrollPressKey：松手且位移
+    /// 小于阈值才发，横滑滚动取消不误发（符号行/命令条实际走
+    /// UIKit ScrollableKeyBar，口径一致）。
     @ViewBuilder
     private func keyButton(_ label: String, flexible: Bool = false,
                            pressDown: Bool = false,
@@ -1525,9 +1847,10 @@ struct PressDownKey<Content: View>: View {
     }
 }
 
-/// UIKit 横向滚动按键条（命令一键条）：UIScrollView + UIButton，
-/// 系统手势仲裁保证横滑滚动与点按互不吞噬；右端留白让最后一键
-/// 能完整露出（配合 SwiftUI 层右缘渐隐提示）。
+/// UIKit 横向滚动按键条（命令一键条/符号行）：整行 UIScrollView
+/// 横向滚动，右端留白让最后一键能完整滑出渐隐区可点。
+/// 按键为 KeyBarButton：松手且位移小于阈值才触发，滑动即取消，
+/// 与滚动手势双保险，杜绝想滚动却误触片段/符号。
 struct ScrollableKeyBar: UIViewRepresentable {
     struct Item {
         var title: String
@@ -1541,7 +1864,9 @@ struct ScrollableKeyBar: UIViewRepresentable {
         let scrollView = UIScrollView()
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.alwaysBounceHorizontal = true
-        scrollView.delaysContentTouches = false
+        // 延迟把触摸交给按键：横滑意图明确时滚动接管并取消按键
+        // 触摸；快速点按在松手时补发 began/ended，不丢键。
+        scrollView.delaysContentTouches = true
         scrollView.canCancelContentTouches = true
         let stack = UIStackView()
         stack.axis = .horizontal
@@ -1551,7 +1876,9 @@ struct ScrollableKeyBar: UIViewRepresentable {
         scrollView.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -30),
+            // 右端留白 38pt > 渐隐宽 26pt：最后一键可完整滑到
+            // 渐隐区之外点按，不被渐隐遮住标题。
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -38),
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 6),
             stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -2),
             stack.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor, constant: -8),
@@ -1581,40 +1908,91 @@ struct ScrollableKeyBar: UIViewRepresentable {
                 view.removeFromSuperview()
             }
             for (index, item) in items.enumerated() {
-                let button = UIButton(type: .system)
+                let button = KeyBarButton(type: .system)
                 button.setTitle(item.title, for: .normal)
                 button.titleLabel?.font = .monospacedSystemFont(ofSize: 12.5, weight: .medium)
                 button.setTitleColor(.label, for: .normal)
                 button.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.15)
                 button.layer.cornerRadius = 7
                 button.contentEdgeInsets = UIEdgeInsets(top: 7, left: 9, bottom: 7, right: 9)
-                button.tag = index
-                button.addTarget(self, action: #selector(tapped(_:)), for: .touchUpInside)
+                button.onTap = { [weak self] in
+                    guard let self, self.actions.indices.contains(index) else { return }
+                    self.actions[index]()
+                }
                 stack.addArrangedSubview(button)
             }
-        }
-
-        @objc private func tapped(_ sender: UIButton) {
-            guard actions.indices.contains(sender.tag) else { return }
-            actions[sender.tag]()
         }
     }
 }
 
-/// 横向滚动区内的按下触发按键。权衡：纯 DragGesture(minimumDistance:0)
-/// 按下即发会与 ScrollView 横滑抢手势——要么滚动被键吞掉，要么滚动
-/// 起步先误发一个符号。方案：simultaneousGesture 与滚动并行识别，
-/// 按下立即给按压视觉反馈，70ms 后若位移仍小于阈值才真正发键
-///（体感仍是按下触发，远快于等松开）；位移超阈值判定为滚动意图，
-/// 取消发键且不拦截滚动；70ms 内快速松开则在松开时补发，不丢键。
-/// 按住超过 70ms 后再横滑：键已发出一次，随后正常滚动（与实体键一致）。
+/// 滚动条内按键：只在松手且手指位移小于阈值（10pt）时触发；
+/// 位移超阈值判定为滚动意图立即取消高亮且松手不触发；
+/// touchesCancelled（滚动接管）同样不触发。不用 UIButton 的
+/// touchUpInside，避免滚动起步/边缘回弹时误发。
+final class KeyBarButton: UIButton {
+    var onTap: (() -> Void)?
+    private var touchStartInWindow: CGPoint?
+    private var touchCancelledByMove = false
+    private static let moveThreshold: CGFloat = 10
+
+    private func setPressedVisual(_ pressed: Bool) {
+        backgroundColor = UIColor.secondaryLabel
+            .withAlphaComponent(pressed ? 0.35 : 0.15)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touchStartInWindow = touches.first?.location(in: window)
+        touchCancelledByMove = false
+        setPressedVisual(true)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let start = touchStartInWindow,
+              let current = touches.first?.location(in: window) else { return }
+        if hypot(current.x - start.x, current.y - start.y)
+            > Self.moveThreshold {
+            touchCancelledByMove = true
+            setPressedVisual(false)
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        defer {
+            touchStartInWindow = nil
+            touchCancelledByMove = false
+            setPressedVisual(false)
+        }
+        guard !touchCancelledByMove,
+              let start = touchStartInWindow,
+              let end = touches.first?.location(in: window),
+              hypot(end.x - start.x, end.y - start.y) <= Self.moveThreshold,
+              let local = touches.first?.location(in: self),
+              bounds.insetBy(dx: -6, dy: -6).contains(local) else { return }
+        onTap?()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touchStartInWindow = nil
+        touchCancelledByMove = false
+        setPressedVisual(false)
+    }
+
+    /// VoiceOver 双击激活不走触摸序列，单独放行。
+    override func accessibilityActivate() -> Bool {
+        onTap?()
+        return true
+    }
+}
+
+/// 横向滚动区内按键（SwiftUI 版，保留给非 UIKit 滚动区复用）：
+/// 只给按压视觉反馈，松手且位移小于阈值才触发，滑动超阈值
+/// 取消——与 ScrollableKeyBar 的 KeyBarButton 同一口径，
+/// 不再按下/定时触发，避免滚动起步误发。
 struct ScrollPressKey<Content: View>: View {
     var content: Content
     var action: () -> Void
     @State private var pressed = false
-    @State private var fired = false
     @State private var cancelled = false
-    @State private var workItem: DispatchWorkItem?
 
     var body: some View {
         content
@@ -1622,41 +2000,26 @@ struct ScrollPressKey<Content: View>: View {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        if !pressed && !fired && !cancelled {
-                            pressed = true
-                            let item = DispatchWorkItem {
-                                if pressed && !cancelled && !fired {
-                                    fired = true
-                                    action()
-                                }
-                            }
-                            workItem = item
-                            DispatchQueue.main.asyncAfter(
-                                deadline: .now() + 0.07, execute: item)
-                        }
                         if abs(value.translation.width) > 10
                             || abs(value.translation.height) > 14 {
                             cancelled = true
                             pressed = false
-                            workItem?.cancel()
+                        } else if !cancelled {
+                            pressed = true
                         }
                     }
                     .onEnded { value in
-                        workItem?.cancel()
-                        if !fired && !cancelled
+                        if !cancelled
                             && abs(value.translation.width) <= 10
                             && abs(value.translation.height) <= 14 {
                             action()
                         }
                         pressed = false
-                        fired = false
                         cancelled = false
                     }
             )
             .onDisappear {
-                workItem?.cancel()
                 pressed = false
-                fired = false
                 cancelled = false
             }
     }
@@ -1767,6 +2130,172 @@ extension View {
         }
     }
 }
+
+/// 内联图片缩略图：ImageIO 降采样解码，避免条目渲染时全尺寸
+/// 解码数 MB 图片卡顿/爆内存。
+enum InlineImageThumbnail {
+    static func make(data: Data, maxPixelSize: Int = 160) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil)
+        else { return UIImage(data: data) }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(
+            source, 0, options as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: cgImage)
+    }
+
+    /// 按魔数猜扩展名（分享落临时文件用）。
+    static func fileExtension(for data: Data) -> String {
+        let bytes = [UInt8](data.prefix(4))
+        if bytes.count >= 4, Array(bytes[0..<4]) == [0x89, 0x50, 0x4E, 0x47] {
+            return "png"
+        }
+        if bytes.count >= 3, Array(bytes[0..<3]) == [0xFF, 0xD8, 0xFF] {
+            return "jpg"
+        }
+        if bytes.count >= 3,
+           String(decoding: bytes[0..<3], as: UTF8.self) == "GIF" {
+            return "gif"
+        }
+        return "img"
+    }
+}
+
+/// 保存到相册的回调桥（UIImageWriteToSavedPhotosAlbum 需要
+/// NSObject target/selector）。
+final class PhotoLibrarySaver: NSObject {
+    var onFinish: ((Bool) -> Void)?
+    func save(_ image: UIImage) {
+        UIImageWriteToSavedPhotosAlbum(
+            image, self,
+            #selector(image(_:didFinishSavingWithError:contextInfo:)), nil)
+    }
+    @objc private func image(_ image: UIImage,
+                             didFinishSavingWithError error: Error?,
+                             contextInfo: UnsafeRawPointer) {
+        onFinish?(error == nil)
+    }
+}
+
+/// 内联图片详情：放大查看、保存到相册、分享、移除；
+/// 不支持占位显示原因。图片数据只在内存，不自动落盘。
+struct InlineImageDetailView: View {
+    @EnvironmentObject var lm: LanguageManager
+    @Environment(\.presentationMode) private var presentationMode
+    var entry: TerminalImageEntry
+    var onRemove: () -> Void
+    @State private var showShare = false
+    @State private var statusText: String?
+    @State private var saver = PhotoLibrarySaver()
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 14) {
+                if let data = entry.imageData, let image = UIImage(data: data) {
+                    ScrollView([.vertical, .horizontal], showsIndicators: false) {
+                        Image(uiImage: image)
+                            .resizable()
+                            .aspectRatio(contentMode: entry.preserveAspectRatio
+                                         ? .fit : .fill)
+                            .frame(maxWidth: UIScreen.main.bounds.width - 32)
+                    }
+                    if let name = entry.name {
+                        Text(name).font(.caption).foregroundColor(.secondary)
+                    }
+                    Text(lm.tf("image.meta.size",
+                               ByteCountFormatter.string(
+                                   fromByteCount: Int64(data.count),
+                                   countStyle: .file)))
+                        .font(.caption).foregroundColor(.secondary)
+                    if let width = entry.widthSpec, let height = entry.heightSpec {
+                        Text(lm.tf("image.meta.dimensions", width, height))
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    HStack(spacing: 12) {
+                        Button(action: { saveToPhotos(image) }) {
+                            Label(lm.t("image.save"),
+                                  systemImage: "square.and.arrow.down")
+                        }
+                        Button(action: { showShare = true }) {
+                            Label(lm.t("image.share"),
+                                  systemImage: "square.and.arrow.up")
+                        }
+                    }
+                } else {
+                    Image(systemName: "photo.badge.exclamationmark")
+                        .font(.system(size: 44))
+                        .foregroundColor(.secondary)
+                    Text(lm.t(unsupportedReasonKey))
+                        .font(.callout)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                    if let name = entry.name {
+                        Text(name).font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                if let statusText {
+                    Text(statusText).font(.caption).foregroundColor(.secondary)
+                }
+                Button(action: onRemove) {
+                    Label(lm.t("image.remove"), systemImage: "trash")
+                        .foregroundColor(.red)
+                }
+                Spacer()
+            }
+            .padding(16)
+            .navigationBarTitle(entry.name ?? lm.t("image.detail.title"),
+                                displayMode: .inline)
+            .navigationBarItems(trailing: Button(lm.t("common.close")) {
+                presentationMode.wrappedValue.dismiss()
+            })
+            .sheet(isPresented: $showShare) {
+                if let url = shareFileURL() {
+                    ShareSheet(items: [url])
+                }
+            }
+        }
+    }
+
+    private var unsupportedReasonKey: String {
+        switch entry.unsupportedReason {
+        case .tooLarge: return "image.unsupported.tooLarge"
+        case .downloadOnly: return "image.unsupported.downloadOnly"
+        case .multipart: return "image.unsupported.multipart"
+        case .disabled: return "image.unsupported.disabled"
+        case .unsupportedFormat, .none:
+            return "image.unsupported.unsupportedFormat"
+        }
+    }
+
+    private func saveToPhotos(_ image: UIImage) {
+        saver.onFinish = { success in
+            statusText = lm.t(success ? "image.saved" : "image.save.failed")
+        }
+        saver.save(image)
+    }
+
+    private func shareFileURL() -> URL? {
+        guard let data = entry.imageData else { return nil }
+        let ext = InlineImageThumbnail.fileExtension(for: data)
+        let base = entry.name.map {
+            ($0 as NSString).deletingPathExtension
+        } ?? "terminal-image"
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(base).\(ext)")
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+}
+
 struct SnippetPickerView: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var lm: LanguageManager

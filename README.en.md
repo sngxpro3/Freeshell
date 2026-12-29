@@ -1,6 +1,6 @@
 <div align="center">
 
-[简体中文](README.md) | English
+[简体中文](README.md) | English | [繁體中文](README.zh-Hant.md)
 
 <img src="docs/icon.png" width="128" alt="Freeshell icon">
 
@@ -15,7 +15,7 @@ No account · No subscription · No tracking · Unlimited servers · iOS 14+
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**Current version v1.0.5 (6)** · Developer: 公众号少年歌行pro
+**Current version v1.0.6 (7)** · Developer: 公众号少年歌行pro
 
 📣 Telegram channel [@sngxpost](https://t.me/sngxpost) — releases and updates
 
@@ -85,7 +85,7 @@ Status: ✅ Implemented · 🔶 Partial (with limits) · 🧩 Reserved (interfac
 | Sync | WebDAV / iCloud encrypted sync, per-host conflict resolution, config version history | ✅ |
 | Security | App lock Face ID / PIN, background privacy cover, clipboard auto-clear | ✅ |
 | Security | Signing-expiry reminder, in-app update check (manual by default) | ✅ |
-| Language | Simplified Chinese + English, follows system, switchable in Settings | ✅ |
+| Language | Simplified Chinese + Traditional Chinese + English, follows system, switchable in Settings | ✅ |
 
 ## 🖥️ Host Management
 
@@ -174,9 +174,9 @@ A FinalShell-style server status panel on your phone:
 
 ## 🌐 Languages
 
-- Bilingual from day one: Simplified Chinese (zh-Hans) + English across all UI copy, error messages, widgets, shortcut titles and permission descriptions. Terminal output itself is not translated.
-- Follows the system language by default; switch manually in Settings → Language, effective immediately, and widgets follow the same choice.
-- iOS 14-compatible implementation: `zh-Hans.lproj` / `en.lproj` Localizable.strings with custom bundle lookup, no high-version-only localization APIs.
+- Trilingual: Simplified Chinese (zh-Hans) + Traditional Chinese (zh-Hant, Taiwan terminology) + English across all UI copy, error messages, widgets, shortcut titles and permission descriptions. Terminal output itself is not translated.
+- Follows the system language by default (Traditional Chinese systems match zh-Hant automatically); switch manually in Settings → Language, effective immediately, and widgets follow the same choice.
+- iOS 14-compatible implementation: `zh-Hans.lproj` / `zh-Hant.lproj` / `en.lproj` Localizable.strings with custom bundle lookup, no high-version-only localization APIs.
 
 ## 🚀 Usage
 
@@ -223,6 +223,17 @@ A FinalShell-style server status panel on your phone:
 - [ ] v1.0.4: SFTP drag & drop (iOS 16+), highlighted editing, remote search; widget/Live Activity buttons (iOS 17+)
 
 ## 📝 Changelog
+
+### v1.0.6 (7) — 2026-12-29
+
+- Command-bar mis-tap fix: removed the tappable right-edge arrow (non-interactive fade only); snippets fire on release with small movement, scrolling cancels
+- iPad/external display: multi-window hosts/sessions, Stage Manager and size adaptation, external-keyboard shortcuts, Duo fold layouts, resize keeps sessions
+- Paste guard: preview confirmation for multi-line/dangerous pastes, bracketed paste support and toggle
+- OSC 52 clipboard sync: server-to-phone with cap and notice (toggleable); phone-to-server off by default
+- Session restore: sessions/scrollback/directory restored after relaunch without auto-running commands; tmux reattach on reconnect; toggle and clear
+- Snippet packs: file/QR share and import with preview and conflict handling, no credentials
+- Inline terminal images (OSC 1337): strip display, zoom/save/share, size and memory caps
+- Traditional Chinese (zh-Hant, Taiwan terminology) across app, widgets, permissions and README
 
 ### v1.0.5 (6) — 2026-12-29
 

@@ -14,7 +14,7 @@ struct AppSettings: Codable, Equatable {
     var webDAVURL: String = ""
     var webDAVUsername: String = ""
     var syncKind: String = "none" // none / webdav / icloud
-    var language: String = "system" // system / zh-Hans / en
+    var language: String = "system" // system / zh-Hans / zh-Hant / en
     /// 登录提示（MOTD）折叠成一行，默认开。
     var collapseLoginBanner: Bool = true
     /// 终端左右内边距（pt）。
@@ -56,6 +56,22 @@ struct AppSettings: Codable, Equatable {
     /// 签名有效期天数（免费证书 7 天 / 开发者证书 365 天），用于到期提醒估算。
     var signingValidityDays: Int = 7
     var signingNotifyEnabled: Bool = true
+    /// 粘贴保护：多行/危险命令粘贴前预览确认，默认开。
+    var pasteProtectionEnabled: Bool = true
+    /// bracketed paste：远端启用 DECSET 2004 时包裹粘贴内容，默认开。
+    var bracketedPasteEnabled: Bool = true
+    /// OSC 52 服务器写剪贴板，默认开（与 1.0.5 以前 SwiftTerm 自带
+    /// 行为一致，避免 tmux yank 等既有工作流回归；现加 256KB 上限
+    /// 与写入提示，可在设置关闭）。
+    var osc52WriteEnabled: Bool = true
+    /// OSC 52 服务器读剪贴板（查询响应），默认关：开启等于允许远端
+    /// 程序读取手机剪贴板（可能含密码/地址），须用户显式开启。
+    var osc52ReadEnabled: Bool = false
+    /// OSC 1337 内联图片预览，默认开（单图 5MB、保留最近 20 张）。
+    var inlineImagesEnabled: Bool = true
+    /// 会话恢复（项18）：被杀/重启后恢复会话列表与回滚快照，默认开。
+    /// 快照只存主机/目录/回滚纯文本，不含凭据，不自动连接或执行命令。
+    var sessionRestoreEnabled: Bool = true
 
     init() {}
 
@@ -97,6 +113,12 @@ struct AppSettings: Codable, Equatable {
         autoCheckUpdatesEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdatesEnabled) ?? false
         signingValidityDays = try c.decodeIfPresent(Int.self, forKey: .signingValidityDays) ?? 7
         signingNotifyEnabled = try c.decodeIfPresent(Bool.self, forKey: .signingNotifyEnabled) ?? true
+        pasteProtectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .pasteProtectionEnabled) ?? true
+        bracketedPasteEnabled = try c.decodeIfPresent(Bool.self, forKey: .bracketedPasteEnabled) ?? true
+        osc52WriteEnabled = try c.decodeIfPresent(Bool.self, forKey: .osc52WriteEnabled) ?? true
+        osc52ReadEnabled = try c.decodeIfPresent(Bool.self, forKey: .osc52ReadEnabled) ?? false
+        inlineImagesEnabled = try c.decodeIfPresent(Bool.self, forKey: .inlineImagesEnabled) ?? true
+        sessionRestoreEnabled = try c.decodeIfPresent(Bool.self, forKey: .sessionRestoreEnabled) ?? true
     }
 }
 
@@ -174,14 +196,24 @@ final class AppState: ObservableObject {
     init() {
         load()
         if snippets.isEmpty {
-            // 默认片段按系统语言种子化；之后是用户数据，不随界面语言切换改名。
-            let zh = (Locale.preferredLanguages.first ?? "en").hasPrefix("zh")
+            // 默认片段按有效语言种子化（手动选择优先，其次系统）；
+            // 之后是用户数据，不随界面语言切换改名。
+            let code = SharedSettings.effectiveLanguageCode(selection: settings.language)
+            let names: (disk: String, memory: String, docker: String, log: String, restart: String, system: String, logs: String)
+            switch code {
+            case "zh-Hant":
+                names = ("查看磁碟", "查看記憶體", "Docker 容器", "跟隨記錄", "重新啟動服務", "系統", "記錄")
+            case "zh-Hans":
+                names = ("查看磁盘", "查看内存", "Docker 容器", "跟随日志", "重启服务", "系统", "日志")
+            default:
+                names = ("Disk Usage", "Memory", "Docker Containers", "Tail Log", "Restart Service", "System", "Logs")
+            }
             snippets = [
-                Snippet(name: zh ? "查看磁盘" : "Disk Usage", command: "df -h", group: zh ? "系统" : "System", variables: []),
-                Snippet(name: zh ? "查看内存" : "Memory", command: "free -h", group: zh ? "系统" : "System", variables: []),
-                Snippet(name: zh ? "Docker 容器" : "Docker Containers", command: "docker ps -a", group: "Docker", variables: []),
-                Snippet(name: zh ? "跟随日志" : "Tail Log", command: "tail -f {{path}}", group: zh ? "日志" : "Logs", variables: ["path"]),
-                Snippet(name: zh ? "重启服务" : "Restart Service", command: "systemctl restart {{service}}", group: zh ? "系统" : "System", variables: ["service"])
+                Snippet(name: names.disk, command: "df -h", group: names.system, variables: []),
+                Snippet(name: names.memory, command: "free -h", group: names.system, variables: []),
+                Snippet(name: names.docker, command: "docker ps -a", group: "Docker", variables: []),
+                Snippet(name: names.log, command: "tail -f {{path}}", group: names.logs, variables: ["path"]),
+                Snippet(name: names.restart, command: "systemctl restart {{service}}", group: names.system, variables: ["service"])
             ]
             save()
         }
@@ -209,13 +241,7 @@ final class AppState: ObservableObject {
 
     /// 与 LanguageManager 相同的有效语言判定（设置优先，其次系统），供播种时解析文案。
     private func presetLocalizationBundle() -> Bundle {
-        let code: String
-        switch settings.language {
-        case "zh-Hans": code = "zh-Hans"
-        case "en": code = "en"
-        default:
-            code = (Locale.preferredLanguages.first ?? "en").hasPrefix("zh") ? "zh-Hans" : "en"
-        }
+        let code = SharedSettings.effectiveLanguageCode(selection: settings.language)
         if let path = Bundle.main.path(forResource: code, ofType: "lproj"),
            let bundle = Bundle(path: path) {
             return bundle

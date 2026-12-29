@@ -9,7 +9,7 @@ public enum SharedSettings {
         UserDefaults(suiteName: WidgetSnapshotStore.defaultAppGroupID)
     }
 
-    /// 主 App 写入语言选择（system / zh-Hans / en）。
+    /// 主 App 写入语言选择（system / zh-Hans / zh-Hant / en）。
     public static func setLanguage(_ language: String) {
         defaults?.set(language, forKey: languageKey)
     }
@@ -46,12 +46,37 @@ public enum SharedSettings {
 
     /// 有效语言代码：手动选择优先，其次系统偏好。
     public static var effectiveLanguageCode: String {
-        switch language {
-        case "zh-Hans": return "zh-Hans"
-        case "en": return "en"
+        effectiveLanguageCode(selection: language)
+    }
+
+    /// 有效语言代码判定（主 App / 小组件 / 预置播种共用同一逻辑）。
+    /// - 手动选择 zh-Hans / zh-Hant / en 时直接采用；
+    /// - 跟随系统时按偏好顺序匹配：繁体（zh-Hant 及 zh-TW / zh-HK / zh-MO）
+    ///   返回 zh-Hant，其余中文（zh / zh-Hans / zh-CN 等）返回 zh-Hans，
+    ///   英文返回 en；都不匹配时回退 en。
+    public static func effectiveLanguageCode(
+        selection: String,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        switch selection {
+        case "zh-Hans", "zh-Hant", "en":
+            return selection
         default:
-            let preferred = Locale.preferredLanguages.first ?? "en"
-            return preferred.hasPrefix("zh") ? "zh-Hans" : "en"
+            break
         }
+        for preferred in preferredLanguages {
+            let code = preferred.lowercased()
+            if code.hasPrefix("zh") {
+                if code.contains("hant") || code.contains("-tw")
+                    || code.contains("-hk") || code.contains("-mo") {
+                    return "zh-Hant"
+                }
+                return "zh-Hans"
+            }
+            if code.hasPrefix("en") {
+                return "en"
+            }
+        }
+        return "en"
     }
 }

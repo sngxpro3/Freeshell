@@ -1,0 +1,5 @@
+"NSFaceIDUsageDescription" = "使用 Face ID 解鎖 Freeshell 並保護已儲存的伺服器憑證";
+"NSLocalNetworkUsageDescription" = "連線區域網路內的伺服器並測量延遲";
+"CFBundleDisplayName" = "Freeshell";
+"NSCameraUsageDescription" = "掃描主機 QR Code 以匯入其設定";
+"NSPhotoLibraryAddUsageDescription" = "儲存頻道 QR Code 到相簿";

@@ -15,6 +15,14 @@ struct SnippetsView: View {
     @State private var batchHostIDs: Set<UUID> = []
     @State private var batchVariables: [String: String] = [:]
     @State private var batchDangerConfirm = false
+    // 项20 片段包分享 / 导入
+    @State private var showSharePackage = false
+    @State private var sharePreselectedIDs: Set<UUID>?
+    @State private var showImportFile = false
+    @State private var showImportScan = false
+    @State private var pendingPackage: SnippetPackage?
+    @State private var packageAlertText: String?
+    @State private var packageInfoText: String?
 
     var body: some View {
         NavigationView {
@@ -34,6 +42,13 @@ struct SnippetsView: View {
                         Button(action: { editing = snippet }) {
                             Label(lm.t("common.edit"), systemImage: "pencil")
                         }
+                        Button(action: {
+                            sharePreselectedIDs = [snippet.id]
+                            showSharePackage = true
+                        }) {
+                            Label(lm.t("snippets.package.share.one"),
+                                  systemImage: "square.and.arrow.up")
+                        }
                         Button(action: { prepareBatch(snippet) }) {
                             Label(lm.t("snippets.batch"), systemImage: "square.stack.3d.up")
                         }
@@ -49,10 +64,83 @@ struct SnippetsView: View {
                 }
             }
             .listStyle(InsetGroupedListStyle())
+            .fsContentWidth(820)
             .navigationBarTitle(lm.t("snippets.title"))
-            .navigationBarItems(trailing: Button(action: { showAdd = true }) {
+            .navigationBarItems(trailing: Menu {
+                Button(action: { showAdd = true }) {
+                    Label(lm.t("snippets.add"), systemImage: "plus")
+                }
+                Button(action: {
+                    sharePreselectedIDs = nil
+                    showSharePackage = true
+                }) {
+                    Label(lm.t("snippets.package.share"),
+                          systemImage: "square.and.arrow.up")
+                }
+                .disabled(state.snippets.isEmpty)
+                Button(action: { showImportFile = true }) {
+                    Label(lm.t("snippets.package.import.file"),
+                          systemImage: "square.and.arrow.down")
+                }
+                Button(action: { showImportScan = true }) {
+                    Label(lm.t("snippets.package.import.scan"),
+                          systemImage: "qrcode.viewfinder")
+                }
+            } label: {
                 Image(systemName: "plus")
             })
+            .sheet(isPresented: $showSharePackage) {
+                SnippetPackageShareView(preselectedIDs: sharePreselectedIDs) {
+                    showSharePackage = false
+                }
+                .environmentObject(state).environmentObject(lm)
+            }
+            .sheet(isPresented: $showImportFile) {
+                DocumentPicker { url in
+                    showImportFile = false
+                    importPackageFile(url)
+                }
+            }
+            .sheet(isPresented: $showImportScan) {
+                NavigationView {
+                    QRScannerView { payload in
+                        showImportScan = false
+                        importPackageQRPayload(payload)
+                    }
+                    .navigationBarTitle(lm.t("snippets.package.import.scan"),
+                                        displayMode: .inline)
+                    .navigationBarItems(trailing: Button(lm.t("common.cancel")) {
+                        showImportScan = false
+                    })
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { pendingPackage != nil },
+                set: { if !$0 { pendingPackage = nil } })) {
+                if let pendingPackage {
+                    SnippetImportPreviewView(package: pendingPackage) { summary in
+                        self.pendingPackage = nil
+                        if let summary {
+                            // 等预览 sheet 关闭后再弹完成提示。
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                packageInfoText = lm.tf(
+                                    "snippets.package.import.done",
+                                    summary.added, summary.overwritten,
+                                    summary.renamed, summary.skipped)
+                            }
+                        }
+                    }
+                    .environmentObject(state).environmentObject(lm)
+                }
+            }
+            .alert(isPresented: Binding(
+                get: { packageAlertText != nil || packageInfoText != nil },
+                set: { if !$0 { packageAlertText = nil; packageInfoText = nil } })) {
+                Alert(title: Text(packageAlertText != nil
+                                  ? lm.t("common.error") : lm.t("common.done")),
+                      message: Text(packageAlertText ?? packageInfoText ?? ""),
+                      dismissButton: .default(Text(lm.t("common.ok"))))
+            }
             .sheet(isPresented: $showAdd) {
                 SnippetEditView(snippet: nil) { showAdd = false }
                     .environmentObject(state).environmentObject(lm)
@@ -154,6 +242,32 @@ struct SnippetsView: View {
             }
         }
         .navigationViewStyle(StackNavigationViewStyle())
+    }
+
+    /// 文件导入：JSON 片段包（或裸片段数组）→ 预览勾选。
+    private func importPackageFile(_ url: URL) {
+        guard let data = try? Data(contentsOf: url) else {
+            packageAlertText = lm.t("snippets.package.import.invalid")
+            return
+        }
+        do {
+            pendingPackage = try SnippetPackageCodec.decodeFile(data)
+        } catch {
+            packageAlertText = lm.t("snippets.package.import.invalid")
+        }
+    }
+
+    /// 扫码导入：只认片段包二维码，主机二维码在此明确拒绝。
+    private func importPackageQRPayload(_ payload: String) {
+        guard SnippetPackageCodec.isSnippetQRPayload(payload) else {
+            packageAlertText = lm.t("snippets.package.scan.invalid")
+            return
+        }
+        do {
+            pendingPackage = try SnippetPackageCodec.package(fromQRPayload: payload)
+        } catch {
+            packageAlertText = lm.t("snippets.package.import.invalid")
+        }
     }
 
     private func prepareBatch(_ snippet: Snippet) {

@@ -151,7 +151,7 @@ extension AltStoreSource {
             bundleIdentifier: "com.sngxpro3.freeshell",
             developerName: "sngxpro3",
             subtitle: "SSH client",
-            localizedDescription: "A free, open-source SSH client for iOS. / 免费开源的 iOS SSH 客户端。",
+            localizedDescription: "A free, open-source SSH client for iOS. / 免费开源的 iOS SSH 客户端。/ 免費開源的 iOS SSH 用戶端。",
             iconURL: iconURL,
             category: "utilities",
             versions: [AltStoreVersion(version: version,

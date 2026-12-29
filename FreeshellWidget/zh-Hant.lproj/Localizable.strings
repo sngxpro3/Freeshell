@@ -1,0 +1,49 @@
+/* Freeshell 小工具文案（繁體中文） */
+
+"widget.display_name" = "Freeshell 伺服器狀態";
+"widget.description" = "檢視收藏與最近主機的 CPU、記憶體、磁碟、網路與負載。資料由主 App 取樣，點一下開啟對應主機。";
+"widget.title" = "伺服器狀態";
+
+"widget.online" = "線上";
+"widget.offline" = "離線";
+"widget.unknown" = "—";
+
+"widget.cpu_short" = "CPU";
+"widget.memory_short" = "記憶體";
+"widget.disk_short" = "磁碟";
+
+"widget.load_value" = "負載 %@";
+"widget.uptime_value" = "執行 %@";
+"widget.uptime.days_hours" = "%d天 %d小時";
+"widget.uptime.hours_minutes" = "%d小時 %d分";
+"widget.uptime.minutes" = "%d分鐘";
+
+"widget.updated_at" = "更新於 %@";
+"widget.host_updated_at" = "取樣於 %@";
+"widget.stale" = "資料已過期";
+"widget.hosts_online" = "%d/%d 線上";
+"widget.more_hosts" = "另有 %d 臺";
+
+"widget.empty.no_snapshot_title" = "尚無監控資料";
+"widget.empty.no_snapshot_message" = "開啟 Freeshell 主 App 並對主機取樣後，這裡會顯示伺服器狀態。";
+"widget.empty.no_hosts_title" = "尚無主機";
+"widget.empty.no_hosts_message" = "在 Freeshell 主 App 中新增並收藏主機，取樣後即可在此檢視。";
+
+"widget.accessory.metrics" = "CPU %@ · 記憶體 %@ · 磁碟 %@";
+"widget.accessory.inline" = "● %@ · CPU %@";
+"widget.accessory.inline_stale" = "● %@ · CPU %@ · 資料已過期";
+
+"widget.sample.host1" = "範例 Web 伺服器";
+"widget.sample.host2" = "範例資料庫";
+"widget.sample.host3" = "範例備份主機";
+"widget.control.connect" = "連線伺服器";
+"widget.control.description" = "開啟 Freeshell 並連線第一台主機";
+"widget.action.command" = "命令";
+"widget.action.disconnect" = "斷開";
+"widget.action.disconnect.description" = "開啟 Freeshell 並斷開所選主機";
+"widget.action.host" = "主機";
+"widget.action.reconnect" = "重新連線";
+"widget.action.reconnect.description" = "開啟 Freeshell 並重新連線所選主機";
+"widget.action.snippet" = "執行片段";
+"widget.action.snippet.default" = "磁碟";
+"widget.action.snippet.description" = "開啟 Freeshell、連線主機並執行片段";

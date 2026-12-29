@@ -32,11 +32,10 @@
 //    重连/断开按钮（LiveActivityIntent 写待办 + 打开 App），
 //    低版本只显示状态。片段内容取 App Group 中主 App 写入的
 //    用户片段，未写时用默认只读片段 df -h。
-//  - 多语言：全部文案走 NSLocalizedString（zh-Hans / en，默认跟随
-//    系统）；代码里不硬编码中文字符串，注释除外。
-//    注意：主 App 内的手动语言切换（LanguageManager）不会自动作用
-//    于扩展进程，小组件始终跟随系统语言；若以后要同步，需把选择
-//    写进 App Group 共享 UserDefaults 并在此读取对应 .lproj。
+//  - 多语言：全部文案走本地化字符串（zh-Hans / zh-Hant / en，默认
+//    跟随系统）；代码里不硬编码中文字符串，注释除外。主 App 内的
+//    手动语言选择经 App Group 共享（SharedSettings），小组件跟随
+//    该选择读取对应 .lproj，未设置时跟随系统（繁体系统匹配 zh-Hant）。
 //  - 兼容：最低 iOS 14。锁屏 accessory 家族 iOS 16 门控，
 //    containerBackground iOS 17 门控；禁用 NavigationStack、
 //    foregroundStyle 等高版本 API（门控的除外）。
@@ -54,7 +53,7 @@ import FreeshellKit
 
 // MARK: - 本地化
 
-/// 统一取词入口。key 必须同时存在于 zh-Hans.lproj 与 en.lproj 的
+/// 统一取词入口。key 必须同时存在于 zh-Hans / zh-Hant / en 的
 /// Localizable.strings 中。
 private func L(_ key: String) -> String {
     // 跟随主 App 内语言选择（App Group 共享），未设置时跟随系统。

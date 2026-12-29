@@ -1,6 +1,6 @@
 <div align="center">
 
-简体中文 | [English](README.en.md)
+简体中文 | [English](README.en.md) | [繁體中文](README.zh-Hant.md)
 
 <img src="docs/icon.png" width="128" alt="Freeshell 图标">
 
@@ -15,7 +15,7 @@
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**当前版本 v1.0.5 (6)** · 开发者：公众号少年歌行pro
+**当前版本 v1.0.6 (7)** · 开发者：公众号少年歌行pro
 
 📣 Telegram 频道 [@sngxpost](https://t.me/sngxpost) — 新版本与更新通知
 
@@ -85,7 +85,7 @@
 | 同步 | WebDAV / iCloud 加密同步、逐台冲突选择、配置版本历史（留档/恢复） | ✅ |
 | 安全 | 应用锁 Face ID / PIN、后台隐私遮罩、剪贴板自动清理 | ✅ |
 | 安全 | 签名到期提醒、App 内检查更新（默认手动） | ✅ |
-| 语言 | 简体中文 + English，默认跟随系统，设置里可切换 | ✅ |
+| 语言 | 简体中文 + 繁體中文 + English，默认跟随系统，设置里可切换 | ✅ |
 
 ## 🖥️ 主机管理
 
@@ -174,9 +174,9 @@ FinalShell 式的服务器状态面板，搬到手机上：
 
 ## 🌐 多语言
 
-- 起手即双语：简体中文（zh-Hans）+ English，覆盖全部 UI 文案、错误提示、小组件、快捷指令标题与权限说明；终端输出本身不翻译。
-- 默认跟随系统语言；设置 → 语言可手动切换，立即生效，小组件语言同步跟随该选择。
-- iOS 14 兼容实现：`zh-Hans.lproj` / `en.lproj` 的 Localizable.strings + 自定义 bundle 查找，不用高版本本地化 API。
+- 三语支持：简体中文（zh-Hans）+ 繁體中文（zh-Hant，台湾用语）+ English，覆盖全部 UI 文案、错误提示、小组件、快捷指令标题与权限说明；终端输出本身不翻译。
+- 默认跟随系统语言（繁体系统自动匹配繁體中文）；设置 → 语言可手动切换，立即生效，小组件语言同步跟随该选择。
+- iOS 14 兼容实现：`zh-Hans.lproj` / `zh-Hant.lproj` / `en.lproj` 的 Localizable.strings + 自定义 bundle 查找，不用高版本本地化 API。
 
 ## 🚀 用法
 
@@ -223,6 +223,17 @@ FinalShell 式的服务器状态面板，搬到手机上：
 - [ ] v1.0.4：SFTP 拖放（iOS 16+）、高亮编辑、远程搜索点开定位；小组件/Live Activity 按钮（iOS 17+）
 
 ## 📝 更新日志
+
+### v1.0.6 (7) — 2026-12-29
+
+- 一键条误触根治：去掉最右侧可点击箭头（只留不可交互渐隐），片段松手且位移小才触发、滑动取消，右侧命令不再误触
+- iPad/外接屏：多窗口打开主机/会话、Stage Manager 与尺寸适配、外接键盘快捷键完善、Duo 折叠布局，resize 不丢会话
+- 粘贴保护：多行/危险命令预览确认，bracketed paste 支持与开关，单行普通粘贴不打扰
+- OSC 52 剪贴板同步：服务器复制到手机（上限与提示、可关），手机到服务器默认关
+- 会话恢复：重启恢复会话列表/回滚/目录，不自动执行命令，重连配合 tmux，可开关与清除
+- 片段包分享导入：文件/二维码双路径，预览勾选与冲突处理，不含凭据
+- 终端内联图片（OSC 1337）：条目展示、放大保存分享，大小与内存限制
+- 繁體中文（zh-Hant，台湾用语）：全 App/小组件/权限文案与繁体 README
 
 ### v1.0.5 (6) — 2026-12-29
 

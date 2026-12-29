@@ -141,6 +141,7 @@ struct SFTPView: View {
                 }
             }
             .listStyle(PlainListStyle())
+            .fsContentWidth(920)
             .sftpDropIn(enabled: true, isTargeted: $dropTargeted) { providers in
                 handleDrop(providers, toDirectory: nil)
             }

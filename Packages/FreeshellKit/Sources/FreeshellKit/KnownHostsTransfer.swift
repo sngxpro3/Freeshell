@@ -246,7 +246,12 @@ public enum DangerousCommand {
     ]
 
     public static func isDangerous(_ command: String) -> Bool {
+        !matchedPatterns(in: command).isEmpty
+    }
+
+    /// 命中的危险模式标签（保序），供粘贴保护预览里明示风险来源。
+    public static func matchedPatterns(in command: String) -> [String] {
         let lowered = command.lowercased()
-        return patterns.contains { lowered.contains($0) }
+        return patterns.filter { lowered.contains($0) }
     }
 }
