@@ -27,7 +27,7 @@ enum FontImporter {
     static func register(fileURL: URL) -> String? {
         var error: Unmanaged<CFError>?
         let ok = CTFontManagerRegisterFontsForURL(fileURL as CFURL, .process, &error)
-        guard ok || error == nil else {
+        if !ok {
             // 已注册过也会报错，继续尝试取名字。
             _ = error?.takeRetainedValue()
         }
