@@ -17,6 +17,9 @@ public enum PasteGuard {
         case dangerous(patterns: [String])
         /// 含 ESC 等控制字符（可能伪造终端序列，如 bracketed paste 终止符）。
         case controlCharacters
+        /// 非 bracketed paste 时含 Tab：交互 shell 会把 Tab 当补全键，
+        /// 可能改写当前命令行（bracketed paste 下为字面插入，不报此项）。
+        case tabCharacters
         /// 内容过长（字符数），误粘大段文本时给一次确认机会。
         case veryLarge(characterCount: Int)
     }
@@ -55,10 +58,12 @@ public enum PasteGuard {
                     "rm --recursive", "rm -rfv", "rm -frv"]),
     ]
 
-    public static func assess(_ text: String) -> Assessment {
-        let normalized = text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+    /// - Parameter bracketedPasteActive: 远端已启用 DECSET 2004 且
+    ///   设置允许包裹时为 true，此时 Tab/换行均为字面插入，
+    ///   Tab 不再单独要求确认（多行/危险/控制字符仍照常判定）。
+    public static func assess(_ text: String,
+                              bracketedPasteActive: Bool = false) -> Assessment {
+        let normalized = Self.normalizeLineSeparators(text)
         var lines = normalized.components(separatedBy: "\n")
         let hasTrailingNewline = normalized.hasSuffix("\n") && normalized.count > 1
         if hasTrailingNewline, lines.last == "" { lines.removeLast() }
@@ -82,6 +87,9 @@ public enum PasteGuard {
 
         if containsControlCharacters(text) {
             reasons.append(.controlCharacters)
+        }
+        if !bracketedPasteActive, text.contains("\t") {
+            reasons.append(.tabCharacters)
         }
         if text.count > largePasteThreshold {
             reasons.append(.veryLarge(characterCount: text.count))
@@ -122,11 +130,32 @@ public enum PasteGuard {
         for scalar in text.unicodeScalars {
             let value = scalar.value
             if value == 0x7F { return true }
+            // VT/FF/NEL/LS/PS 按行分隔处理（见 normalizeLineSeparators），
+            // 不再重复报控制字符；其余 C0/C1 控制字符照常上报。
+            if value == 0x0B || value == 0x0C || value == 0x85
+                || value == 0x2028 || value == 0x2029 {
+                continue
+            }
             if value < 0x20, value != 0x0A, value != 0x0D, value != 0x09 {
+                return true
+            }
+            if (0x80...0x9F).contains(value) {
                 return true
             }
         }
         return false
+    }
+
+    /// 统一行分隔符：CRLF/CR/VT/FF/NEL/LS/PS 都视为换行。
+    /// 只认 \n 会漏掉从网页/文档复制的 U+2028 等分隔符，
+    /// 粘进终端后仍可能被 shell 当行尾执行。
+    static func normalizeLineSeparators(_ text: String) -> String {
+        var result = text.replacingOccurrences(of: "\r\n", with: "\n")
+        for separator in ["\r", "\u{0B}", "\u{0C}", "\u{85}",
+                          "\u{2028}", "\u{2029}"] {
+            result = result.replacingOccurrences(of: separator, with: "\n")
+        }
+        return result
     }
 
     /// 把粘贴文本编码为发往终端的字节。
@@ -136,13 +165,14 @@ public enum PasteGuard {
     /// - 换行统一为 CR（与键盘回车一致，远端行 discipline 处理）。
     public static func encodeForTerminal(_ text: String,
                                          bracketed: Bool) -> [UInt8] {
-        var body = text
-            .replacingOccurrences(of: "\r\n", with: "\r")
+        var body = normalizeLineSeparators(text)
             .replacingOccurrences(of: "\n", with: "\r")
+        // 伪造的 bracketed 起止序列无论是否包裹都剥掉：
+        // 非包裹时它会提前切换远端粘贴模式，后续内容口径失控。
+        body = body
+            .replacingOccurrences(of: "\u{1B}[201~", with: "")
+            .replacingOccurrences(of: "\u{1B}[200~", with: "")
         if bracketed {
-            body = body
-                .replacingOccurrences(of: "\u{1B}[201~", with: "")
-                .replacingOccurrences(of: "\u{1B}[200~", with: "")
             return Array("\u{1B}[200~".utf8) + Array(body.utf8)
                 + Array("\u{1B}[201~".utf8)
         }

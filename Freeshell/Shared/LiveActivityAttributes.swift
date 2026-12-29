@@ -63,10 +63,9 @@ extension Notification.Name {
 }
 
 enum SharedPendingActionStore {
-    private static let kindKey = "freeshell.pendingAction.kind"
-    private static let hostIDKey = "freeshell.pendingAction.hostID"
-    private static let commandKey = "freeshell.pendingAction.command"
-    private static let createdAtKey = "freeshell.pendingAction.createdAt"
+    /// 原子待办：kind/hostID/command/createdAt 打包单键一次写入，
+    /// 避免多键先后写被另一进程读到半成品组合。
+    private static let payloadKey = "freeshell.pendingAction.payload.v2"
     /// 小组件片段配置（主 App 可写入用户选定的片段；未写时用默认片段）。
     static let widgetSnippetNameKey = "freeshell.widgetSnippet.name"
     static let widgetSnippetCommandKey = "freeshell.widgetSnippet.command"
@@ -74,6 +73,13 @@ enum SharedPendingActionStore {
     static let defaultSnippetCommand = "df -h"
     /// 待办有效期：过期点击不执行，避免几天后打开 App 突然连/断。
     static let maxAge: TimeInterval = 10 * 60
+
+    private struct Payload: Codable {
+        var kind: String
+        var hostID: String
+        var command: String?
+        var createdAt: TimeInterval
+    }
 
     private static var defaults: UserDefaults? {
         UserDefaults(suiteName: WidgetSnapshotStore.defaultAppGroupID)
@@ -86,18 +92,13 @@ enum SharedPendingActionStore {
                      command: String? = nil) {
         // hostID 必须是合法 UUID，拒绝任意字符串进入待办。
         guard UUID(uuidString: hostID) != nil else { return }
-        let trimmedCommand = command.map {
-            String($0.prefix(2000))
-        }
-        if let defaults {
-            defaults.set(kind.rawValue, forKey: kindKey)
-            defaults.set(hostID, forKey: hostIDKey)
-            if let trimmedCommand, !trimmedCommand.isEmpty {
-                defaults.set(trimmedCommand, forKey: commandKey)
-            } else {
-                defaults.removeObject(forKey: commandKey)
-            }
-            defaults.set(Date().timeIntervalSince1970, forKey: createdAtKey)
+        let trimmedCommand = command.map { String($0.prefix(2000)) }
+        let payload = Payload(kind: kind.rawValue, hostID: hostID,
+                              command: (trimmedCommand?.isEmpty == false)
+                                  ? trimmedCommand : nil,
+                              createdAt: Date().timeIntervalSince1970)
+        if let data = try? JSONEncoder().encode(payload) {
+            defaults?.set(data, forKey: payloadKey)
         }
         switch kind {
         case .reconnect:
@@ -106,41 +107,32 @@ enum SharedPendingActionStore {
             SharedSettings.setPendingAction(hostID: hostID,
                                             command: trimmedCommand)
         case .disconnect:
-            // 清掉同主机的旧待办，防止打开 App 后反而自动连接；
-            // 其他主机的待办原样放回，不吞掉。
-            if let legacy = SharedSettings.consumePendingAction(),
-               legacy.hostID != hostID {
-                SharedSettings.setPendingAction(hostID: legacy.hostID,
-                                                command: legacy.command)
-            }
+            // 清掉旧待办，防止打开 App 后反而自动连接。
+            SharedSettings.clearPendingAction()
         }
     }
 
-    /// 查看待办（不清除）；过期返回 nil。
-    static func peek() -> SharedPendingAction? {
-        guard let defaults,
-              let kindRaw = defaults.string(forKey: kindKey),
-              let kind = SharedPendingActionKind(rawValue: kindRaw),
-              let hostID = defaults.string(forKey: hostIDKey),
-              UUID(uuidString: hostID) != nil else { return nil }
-        let created = defaults.double(forKey: createdAtKey)
-        let createdAt = created > 0
-            ? Date(timeIntervalSince1970: created) : Date.distantPast
-        guard Date().timeIntervalSince(createdAt) <= maxAge else { return nil }
-        return SharedPendingAction(kind: kind, hostID: hostID,
-                                   command: defaults.string(forKey: commandKey),
+    /// 查看待办（不清除）；过期/时间异常返回 nil。
+    static func peek(now: Date = Date()) -> SharedPendingAction? {
+        guard let data = defaults?.data(forKey: payloadKey),
+              let payload = try? JSONDecoder().decode(Payload.self, from: data),
+              let kind = SharedPendingActionKind(rawValue: payload.kind),
+              UUID(uuidString: payload.hostID) != nil else { return nil }
+        let createdAt = Date(timeIntervalSince1970: payload.createdAt)
+        guard !PendingActionPolicy.isExpired(createdAt: createdAt, now: now,
+                                             maxAge: maxAge) else { return nil }
+        return SharedPendingAction(kind: kind, hostID: payload.hostID,
+                                   command: payload.command,
                                    createdAt: createdAt)
     }
 
-    /// 取出并清除待办（主 App 前台消费时调用）。
+    /// 取出并清除待办（主 App 前台消费时调用）；过期也清除不留残留。
     @discardableResult
     static func consume() -> SharedPendingAction? {
         let action = peek()
-        if let defaults {
-            defaults.removeObject(forKey: kindKey)
-            defaults.removeObject(forKey: hostIDKey)
-            defaults.removeObject(forKey: commandKey)
-            defaults.removeObject(forKey: createdAtKey)
+        defaults?.removeObject(forKey: payloadKey)
+        if action?.kind == .disconnect {
+            SharedSettings.clearPendingAction()
         }
         return action
     }

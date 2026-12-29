@@ -1,4 +1,5 @@
 import Foundation
+import FreeshellKit
 
 /// App 内查更新：查 GitHub Release 最新版并与当前版本比较。
 enum UpdateChecker {
@@ -11,6 +12,10 @@ enum UpdateChecker {
 
     static var currentVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+    }
+
+    static var currentBuild: String? {
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String
     }
 
     static func check() async throws -> ReleaseInfo? {
@@ -45,7 +50,9 @@ enum UpdateChecker {
         let payload = try JSONDecoder().decode(Payload.self, from: data)
         let version = payload.tag_name.hasPrefix("v")
             ? String(payload.tag_name.dropFirst()) : payload.tag_name
-        guard isNewer(version, than: currentVersion),
+        guard VersionComparison.isNewer(
+                candidate: version, than: currentVersion,
+                candidateBuild: nil, currentBuild: currentBuild),
               let pageURL = URL(string: payload.html_url) else {
             return nil
         }

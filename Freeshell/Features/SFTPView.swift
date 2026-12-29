@@ -16,6 +16,7 @@ struct SFTPView: View {
     @State private var chmodText = "644"
     @State private var showUploadPicker = false
     @State private var shareURL: URL?
+    @State private var shareURLs: [URL] = []
     @State private var editTarget: RemoteFile?
     @State private var editText = ""
     @State private var previewText: String?
@@ -46,6 +47,17 @@ struct SFTPView: View {
     @State private var treeLoading: Set<String> = []
     @State private var treeTruncated = false
     @State private var treeExpandingAll = false
+    /// 树加载代次：刷新/失效/全部折叠后，迟到的节点加载结果丢弃。
+    @State private var treeGeneration = GenerationCounter()
+    /// 传输冲突策略（续传/覆盖/跳过/改名），上传下载共用并记忆。
+    @AppStorage("sftp.conflictPolicy") private var conflictPolicyRaw =
+        TransferConflictPolicy.resume.rawValue
+    @State private var editTruncated = false
+    @State private var previewTruncated = false
+
+    private var conflictPolicy: TransferConflictPolicy {
+        TransferConflictPolicy(rawValue: conflictPolicyRaw) ?? .resume
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -88,6 +100,18 @@ struct SFTPView: View {
                         Button(action: { collapseAllTree() }) {
                             Label(lm.t("sftp.tree.collapseAll"),
                                   systemImage: "chevron.right.circle")
+                        }
+                    }
+                    Section(header: Text(lm.t("sftp.conflict.policy"))) {
+                        ForEach(TransferConflictPolicy.allCases,
+                                id: \.rawValue) { policy in
+                            Button(action: {
+                                conflictPolicyRaw = policy.rawValue
+                            }) {
+                                Label(lm.t("sftp.conflict.policy.\(policy.rawValue)"),
+                                      systemImage: conflictPolicy == policy
+                                        ? "checkmark.circle.fill" : "circle")
+                            }
                         }
                     }
                     Button(action: { showHidden.toggle() }) {
@@ -139,14 +163,26 @@ struct SFTPView: View {
 
             if !service.transfers.isEmpty {
                 VStack(spacing: 4) {
-                    ForEach(service.transfers.prefix(4)) { item in
+                    let queuedCount = service.transfers
+                        .filter { $0.state == "queued" }.count
+                    if queuedCount > 0 {
+                        HStack {
+                            Text(lm.tf("sftp.transfer.queuedCount",
+                                       queuedCount))
+                                .font(.caption2).foregroundColor(.secondary)
+                            Spacer()
+                        }
+                    }
+                    ScrollView {
+                    VStack(spacing: 4) {
+                    ForEach(visibleTransfers) { item in
                         HStack(spacing: 8) {
                             Image(systemName: item.isUpload ? "arrow.up.circle" : "arrow.down.circle")
                             Text(item.name).font(.caption).lineLimit(1)
                             ProgressView(value: item.progress)
                             Text(transferStatusText(item))
                                 .font(.caption2).foregroundColor(.secondary)
-                            if item.state == "running" {
+                            if item.state == "running" || item.state == "queued" {
                                 Button(action: { service.pauseTransfer(item.id) }) {
                                     Image(systemName: "pause.circle")
                                 }
@@ -163,6 +199,9 @@ struct SFTPView: View {
                             }
                         }
                     }
+                    }
+                    }
+                    .frame(maxHeight: 132)
                     HStack {
                         Spacer()
                         Button(lm.t("sftp.transfer.clear")) {
@@ -198,10 +237,13 @@ struct SFTPView: View {
         .onChange(of: service.currentPath) { _ in
             if treeMode { syncTreeToCurrent() }
         }
+        .onChange(of: service.treeInvalidationVersion) { _ in
+            invalidateTreeCache()
+        }
         .sheet(isPresented: $showUploadPicker) {
             MultiDocumentPicker { urls in
                 showUploadPicker = false
-                Task { await service.uploadBatch(localURLs: urls) }
+                Task { await service.uploadBatch(localURLs: urls, policy: conflictPolicy) }
             }
         }
         .sheet(item: $quickLookURL) { url in
@@ -218,9 +260,19 @@ struct SFTPView: View {
         .sheet(item: $shareURL) { url in
             ShareSheet(items: [url])
         }
+        .sheet(isPresented: Binding(
+            get: { !shareURLs.isEmpty },
+            set: { if !$0 { shareURLs = [] } })) {
+            ShareSheet(items: shareURLs)
+        }
         .sheet(item: $editTarget, onDismiss: { editFocusLine = nil }) { file in
             NavigationView {
                 VStack(spacing: 0) {
+                    if editTruncated {
+                        Text(lm.t("sftp.edit.tooLarge"))
+                            .font(.caption).foregroundColor(.orange)
+                            .padding(8)
+                    }
                     SyntaxHighlightTextView(
                         text: $editText,
                         language: SyntaxLanguage.detect(fileName: file.name),
@@ -251,7 +303,8 @@ struct SFTPView: View {
                     leading: Button(lm.t("common.cancel")) { editTarget = nil },
                     trailing: Button(lm.t("common.save")) {
                         saveEdit(file: file, force: false)
-                    })
+                    }
+                    .disabled(editTruncated))
             }
         }
         .alert(isPresented: $editConflict) {
@@ -309,14 +362,28 @@ struct SFTPView: View {
         .sheet(isPresented: Binding(get: { previewText != nil },
                                      set: { if !$0 { previewText = nil } })) {
             NavigationView {
-                SyntaxHighlightTextView(
+                VStack(spacing: 0) {
+                    if previewTruncated {
+                        Text(lm.t("sftp.preview.truncated"))
+                            .font(.caption).foregroundColor(.orange)
+                            .padding(8)
+                    }
+                    SyntaxHighlightTextView(
                     text: .constant(previewText ?? ""),
                     language: SyntaxLanguage.detect(fileName: previewTitle),
                     isEditable: false,
                     highlightEnabled: highlightEnabled)
                     .navigationBarTitle(previewTitle, displayMode: .inline)
+                }
             }
         }
+    }
+
+    /// 队列可见项：排队/运行/暂停全部显示，已结束只留最近几条。
+    private var visibleTransfers: [TransferItem] {
+        let indices = SFTPTransferPolicy.visibleQueueIndices(
+            states: service.transfers.map { $0.state })
+        return indices.map { service.transfers[$0] }
     }
 
     /// 隐藏文件开关（FinalShell 式）：关时过滤点文件，树与列表一致。
@@ -345,19 +412,35 @@ struct SFTPView: View {
     }
 
     private var treeList: some View {
-        List {
-            if treeChildren["/"] == nil {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text(lm.t("sftp.tree.loading"))
-                        .font(.caption).foregroundColor(.secondary)
+        ScrollViewReader { proxy in
+            List {
+                if treeChildren["/"] == nil {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(lm.t("sftp.tree.loading"))
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                ForEach(treeRows, id: \.file.path) { row in
+                    treeRow(row).id(row.file.path)
                 }
             }
-            ForEach(treeRows, id: \.file.path) { row in
-                treeRow(row)
+            .listStyle(PlainListStyle())
+            .onChange(of: service.currentPath) { path in
+                // 导航后滚动定位到当前目录行（根目录定位到首行）。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    withAnimation {
+                        if path == "/" {
+                            if let first = treeRows.first?.file.path {
+                                proxy.scrollTo(first, anchor: .top)
+                            }
+                        } else {
+                            proxy.scrollTo(path, anchor: .center)
+                        }
+                    }
+                }
             }
         }
-        .listStyle(PlainListStyle())
     }
 
     private var fileList: some View {
@@ -376,22 +459,25 @@ struct SFTPView: View {
         var depth: Int
     }
 
-    /// 可见行扁平化：从根子项递归展开集，节点数封顶防卡死。
+    /// 可见行扁平化：永远从根 "/" 子项递归展开集，兄弟目录全部可见，
+    /// 节点数封顶防卡死。逻辑收敛到 SFTPTreePolicy 便于单元测试。
     private var treeRows: [TreeRow] {
-        var rows: [TreeRow] = []
-        func walk(_ path: String, depth: Int) {
-            guard rows.count < SFTPTreePolicy.maxVisibleNodes else { return }
-            for child in treeChildren[path] ?? []
-            where showHidden || !child.name.hasPrefix(".") {
-                rows.append(TreeRow(file: child, depth: depth))
-                if child.isDirectory, treeExpanded.contains(child.path) {
-                    walk(child.path, depth: depth + 1)
-                }
-                if rows.count >= SFTPTreePolicy.maxVisibleNodes { return }
+        var byPath: [String: RemoteFile] = [:]
+        var childrenByParent: [String: [String]] = [:]
+        for (parent, children) in treeChildren {
+            let visible = children.filter {
+                showHidden || !$0.name.hasPrefix(".")
             }
+            childrenByParent[parent] = visible.map { $0.path }
+            for child in visible { byPath[child.path] = child }
         }
-        walk("/", depth: 0)
-        return rows
+        return SFTPTreePolicy.visibleRowPaths(
+            childrenByParent: childrenByParent,
+            expanded: treeExpanded,
+            isDirectory: { byPath[$0]?.isDirectory ?? false }
+        ).compactMap { row in
+            byPath[row.path].map { TreeRow(file: $0, depth: row.depth) }
+        }
     }
 
     @ViewBuilder
@@ -456,10 +542,18 @@ struct SFTPView: View {
         if enabled { ensureTreeLoaded() }
     }
 
+    private func bumpTreeGeneration() {
+        var generation = treeGeneration
+        _ = generation.begin()
+        treeGeneration = generation
+    }
+
     private func refresh() {
         if treeMode {
+            bumpTreeGeneration()
             let expanded = treeExpanded
             treeChildren = [:]
+            treeLoading = []
             treeTruncated = false
             Task {
                 await loadTreeNode("/")
@@ -474,6 +568,35 @@ struct SFTPView: View {
         }
     }
 
+    /// 远端变更（新建/重命名/删除/上传/保存）后失效树缓存：
+    /// 祖先链 + 自身 + 已缓存后代全部清掉，展开中的节点重加载，
+    /// 不再显示旧列表。
+    private func invalidateTreeCache() {
+        let mutated = service.consumeTreeInvalidations()
+        guard !mutated.isEmpty else { return }
+        bumpTreeGeneration()
+        var invalidated: Set<String> = []
+        for path in mutated {
+            invalidated.formUnion(SFTPTreePolicy.invalidatedCacheKeys(
+                afterMutating: path,
+                cachedKeys: Set(treeChildren.keys)))
+        }
+        for key in invalidated {
+            treeChildren.removeValue(forKey: key)
+            treeLoading.remove(key)
+        }
+        // 当前目录列表同步进树缓存，避免树与列表不一致。
+        if treeMode {
+            let toReload = treeExpanded.intersection(invalidated)
+            Task {
+                await loadTreeNode("/")
+                for path in toReload.sorted() where path != "/" {
+                    await loadTreeNode(path)
+                }
+            }
+        }
+    }
+
     private func ensureTreeLoaded() {
         treeExpanded.insert("/")
         Task {
@@ -482,26 +605,40 @@ struct SFTPView: View {
         }
     }
 
-    /// 当前目录变化（点名称/面包屑/收藏/搜索）后展开祖先并懒加载。
+    /// 当前目录变化（上箭头/点名称/面包屑/收藏/OSC7/搜索）后同步：
+    /// 树永远以根 "/" 为根，先确保根子项已加载（全部顶层目录可见），
+    /// 再展开到当前目录的整条链并懒加载，不残留旧子树锚定。
     private func syncTreeToCurrent() {
-        let ancestors = SFTPTreePolicy.ancestors(of: service.currentPath)
-        for path in ancestors { treeExpanded.insert(path) }
+        let chain = SFTPTreePolicy.expansionChain(for: service.currentPath)
+        treeExpanded.insert("/")
+        for path in chain { treeExpanded.insert(path) }
         Task {
-            for path in ancestors {
+            await loadTreeNode("/")
+            for path in chain where path != "/" {
                 await loadTreeNode(path)
             }
         }
     }
 
     @MainActor
-    private func loadTreeNode(_ path: String) async {
+    private func loadTreeNode(_ path: String, attempt: Int = 0) async {
         guard treeChildren[path] == nil, !treeLoading.contains(path) else { return }
+        let token = treeGeneration.current
         treeLoading.insert(path)
         let children = await service.treeChildren(at: path)
         treeLoading.remove(path)
+        // 刷新/失效/折叠后迟到的结果丢弃，不回填旧缓存；
+        // 节点仍展开则按新代次重加载一次，避免展开却无子项。
+        guard treeGeneration.isCurrent(token) else {
+            if attempt == 0, treeExpanded.contains(path),
+               treeChildren[path] == nil {
+                await loadTreeNode(path, attempt: 1)
+            }
+            return
+        }
         if let children {
             treeChildren[path] = children
-        } else {
+        } else if path != "/" {
             treeExpanded.remove(path)
         }
     }
@@ -522,11 +659,17 @@ struct SFTPView: View {
         guard !treeExpandingAll else { return }
         treeExpandingAll = true
         treeTruncated = false
+        let token = treeGeneration.current
         Task { @MainActor in
             var queue = ["/"]
+            var visited: Set<String> = []
             var loaded = 0
             while !queue.isEmpty {
+                // 全部折叠/刷新后停止展开，不与用户操作打架；
+                // visited 防符号链接环路重复入队。
+                guard treeGeneration.isCurrent(token) else { break }
                 let path = queue.removeFirst()
+                guard visited.insert(path).inserted else { continue }
                 await loadTreeNode(path)
                 treeExpanded.insert(path)
                 for child in treeChildren[path] ?? [] where child.isDirectory {
@@ -548,9 +691,13 @@ struct SFTPView: View {
     }
 
     private func collapseAllTree() {
-        treeExpanded = ["/"]
+        // 全部折叠只保留根层可见；不再 syncTreeToCurrent
+        // 把当前目录链重新展开（旧逻辑导致折叠无效）。
+        bumpTreeGeneration()
+        treeExpandingAll = false
+        treeExpanded = SFTPTreePolicy.collapsedExpansion()
         treeTruncated = false
-        syncTreeToCurrent()
+        Task { await loadTreeNode("/") }
     }
 
     private func fileRow(_ file: RemoteFile) -> some View {
@@ -560,13 +707,14 @@ struct SFTPView: View {
                       ? "checkmark.circle.fill" : "circle")
                     .foregroundColor(.accentColor)
             }
-            Image(systemName: file.isDirectory ? "folder.fill" : iconFor(file.name))
+            Image(systemName: file.isSymlink
+                  ? "link"
+                  : (file.isDirectory ? "folder.fill" : iconFor(file.name)))
                 .foregroundColor(file.isDirectory ? .accentColor : .secondary)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(file.name).lineLimit(1)
-                Text(file.isDirectory ? lm.t("sftp.folder")
-                     : "\(FreeshellFormat.bytes(file.size))\(file.modifiedAt.map { " · " + dateText($0) } ?? "")")
+                Text(fileSubtitle(file))
                     .font(.caption).foregroundColor(.secondary)
             }
             Spacer()
@@ -617,7 +765,7 @@ struct SFTPView: View {
             if !file.isDirectory {
                 Button(action: {
                     Task {
-                        if let url = await service.download(file: file) {
+                        if let url = await service.download(file: file, policy: conflictPolicy) {
                             shareURL = url
                         }
                     }
@@ -640,6 +788,16 @@ struct SFTPView: View {
         }
     }
 
+    private func fileSubtitle(_ file: RemoteFile) -> String {
+        if file.isSymlink {
+            let target = file.linkTarget.map { " → \($0)" } ?? ""
+            return lm.t("sftp.symlink") + target
+        }
+        if file.isDirectory { return lm.t("sftp.folder") }
+        return "\(FreeshellFormat.bytes(file.size))"
+            + (file.modifiedAt.map { " · " + dateText($0) } ?? "")
+    }
+
     private func isTextFile(_ name: String) -> Bool {
         let ext = (name as NSString).pathExtension.lowercased()
         let textExts = ["txt", "log", "md", "json", "yml", "yaml", "toml", "ini", "conf",
@@ -654,17 +812,18 @@ struct SFTPView: View {
     private func preview(_ file: RemoteFile) {
         if isTextFile(file.name) || file.size < 256 * 1024 {
             Task {
-                if let text = try? await service.readText(file: file) {
+                if let checked = try? await service.readTextChecked(file: file) {
                     await MainActor.run {
                         previewTitle = file.name
-                        previewText = text
+                        previewTruncated = checked.truncated
+                        previewText = checked.text
                     }
                 }
             }
         } else {
             // 图片/PDF/其他文档：下载后 QuickLook 预览。
             Task {
-                if let url = await service.download(file: file) {
+                if let url = await service.download(file: file, policy: conflictPolicy) {
                     await MainActor.run { quickLookURL = url }
                 }
             }
@@ -673,18 +832,20 @@ struct SFTPView: View {
 
     private func edit(_ file: RemoteFile, focusLine: Int? = nil) {
         Task {
-            if let result = try? await service.readTextWithMeta(file: file) {
+            do {
+                // readTextWithMeta 读满截断即抛错：超限文件只读到
+                // 前半段，打开编辑保存会截断远端，必须拒绝且可见。
+                let result = try await service.readTextWithMeta(file: file)
                 await MainActor.run {
-                    // readText 上限 512KB：超限文件只读到了前半段，
-                    // 打开编辑并保存会截断远端文件，必须拒绝。
-                    guard result.meta.size <= 512 * 1024 else {
-                        service.errorText = lm.t("sftp.edit.tooLarge")
-                        return
-                    }
                     editText = result.text
                     editMeta = result.meta
+                    editTruncated = false
                     editFocusLine = focusLine
                     editTarget = file
+                }
+            } catch {
+                await MainActor.run {
+                    service.errorText = error.localizedDescription
                 }
             }
         }
@@ -694,7 +855,8 @@ struct SFTPView: View {
         Task {
             do {
                 try await service.writeText(file: file, text: editText,
-                                            openedMeta: editMeta, force: force)
+                                            openedMeta: editMeta, force: force,
+                                            truncated: editTruncated)
                 await MainActor.run { editTarget = nil }
             } catch {
                 await MainActor.run { editConflict = true }
@@ -737,7 +899,7 @@ struct SFTPView: View {
         ) { completion in
             let progress = Progress(totalUnitCount: 1)
             Task { @MainActor in
-                if let url = await service.download(file: file) {
+                if let url = await service.download(file: file, policy: conflictPolicy) {
                     progress.completedUnitCount = 1
                     completion(url, false, nil)
                 } else {
@@ -782,6 +944,7 @@ struct SFTPView: View {
             }
             if !urls.isEmpty {
                 await service.uploadBatch(localURLs: urls,
+                                          policy: conflictPolicy,
                                           toDirectory: toDirectory)
             }
             for url in urls {
@@ -1029,13 +1192,24 @@ struct SFTPView: View {
     }
 
     private func downloadSelected() {
-        let targets = service.files.filter { selectedPaths.contains($0.path) }
+        var byPath: [String: RemoteFile] = [:]
+        for file in service.files { byPath[file.path] = file }
+        for children in treeChildren.values {
+            for file in children { byPath[file.path] = file }
+        }
+        let targets = selectedPaths.compactMap { byPath[$0] }
+            .filter { !$0.isDirectory }
         selectMode = false
         selectedPaths = []
         Task {
-            let urls = await service.downloadBatch(files: targets)
-            if let first = urls.first {
-                await MainActor.run { shareURL = first }
+            let urls = await service.downloadBatch(files: targets, policy: conflictPolicy)
+            await MainActor.run {
+                // 多文件全部进分享面板，不只分享第一个。
+                if urls.count == 1 {
+                    shareURL = urls.first
+                } else if !urls.isEmpty {
+                    shareURLs = urls
+                }
             }
         }
     }

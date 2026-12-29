@@ -254,7 +254,7 @@ struct HostEditView: View {
         }
         if useProxy, !proxyPassword.isEmpty {
             KeychainStore.shared.set(proxyPassword,
-                                     for: "proxy-password-\(proxyHost)-\(Int(proxyPort) ?? 1080)")
+                                     for: KeychainStore.proxyPasswordAccount(hostID: profile.id))
         }
         state.save()
         onDone()

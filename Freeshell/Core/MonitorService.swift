@@ -54,6 +54,29 @@ final class MonitorService: ObservableObject {
     /// 自定义监控卡片结果：cardID -> 输出文本（截断保存）。
     @Published var customResults: [UUID: String] = [:]
     @Published var customUpdatedAt: [UUID: Date] = [:]
+    /// 自定义卡片失败文案（与上次成功结果分开，不覆盖好数据）。
+    @Published var customErrors: [UUID: String] = [:]
+    /// 当前绑定主机与最近成功采样时间（stale 判定/卡片绑定）。
+    @Published private(set) var boundHostID: UUID?
+    @Published private(set) var boundHostMonitorEnabled = true
+    @Published private(set) var lastSuccessAt: Date?
+    /// 代次：每次 start/stop 递增，旧连接迟到结果一律丢弃，
+    /// 防切主机/重连后旧采样写进新主机页面与小组件。
+    private var generation = 0
+    private var boundHost: HostProfile?
+    private var boundState: AppState?
+
+    /// 快照是否已过期（超过有效间隔 3 倍且至少 30 秒无成功采样）。
+    func isStale(now: Date = Date(), state: AppState) -> Bool {
+        guard snapshot != nil else { return false }
+        let interval = MonitorTiming.effectiveInterval(
+            base: state.settings.monitorIntervalSeconds, fullMode: fullMode,
+            powerSaving: state.settings.powerSavingEnabled
+                || ProcessInfo.processInfo.isLowPowerModeEnabled)
+        guard let lastSuccessAt else { return true }
+        return now.timeIntervalSince(lastSuccessAt)
+            > MonitorTiming.staleAfter(effectiveInterval: interval)
+    }
     /// 全量模式（监控页可见时）：重脚本每轮跑；否则每 5 轮跑一次降抢占。
     var fullMode = false
     private var task: Task<Void, Never>?
@@ -63,11 +86,35 @@ final class MonitorService: ObservableObject {
     private var lastAlertAt: Date?
     private var lastCustomSample: [UUID: Date] = [:]
 
+    /// monitorEnabled 语义：关闭时自动采样不启动；用户显式打开监控页
+    /// 时传 explicit=true 才采样（详情页自动挂载传 false）。
     @MainActor
-    func start(connection: SSHConnection, host: HostProfile, state: AppState) {
+    func start(connection: SSHConnection, host: HostProfile, state: AppState,
+               explicit: Bool = false) {
         stop()
+        boundHostID = host.id
+        boundHostMonitorEnabled = host.monitorEnabled
+        boundHost = host
+        boundState = state
+        guard host.monitorEnabled || explicit else {
+            snapshot = nil
+            history = []
+            errorText = nil
+            return
+        }
+        generation += 1
+        let gen = generation
         isSampling = true
         round = 0
+        previous = nil
+        snapshot = nil
+        history = []
+        errorText = nil
+        lastSuccessAt = nil
+        customResults = [:]
+        customUpdatedAt = [:]
+        customErrors = [:]
+        lastCustomSample = [:]
         task = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled {
@@ -78,11 +125,17 @@ final class MonitorService: ObservableObject {
                 }
                 self.round += 1
                 do {
-                    let output = try await connection.exec(MonitorScript.script)
+                    let output = try await Self.execWithTimeout(
+                        connection: connection, command: MonitorScript.script,
+                        timeout: 20)
+                    guard self.isCurrent(gen) else { return }
                     var snap = MonitorParser.parse(output, previous: self.previous)
                     // 重脚本低频合并：非全量模式每 5 轮一次，其余沿用上帧重数据。
                     if self.fullMode || self.round % 5 == 1 {
-                        if let heavy = try? await connection.exec(MonitorScript.heavyScript) {
+                        if let heavy = try? await Self.execWithTimeout(
+                            connection: connection,
+                            command: MonitorScript.heavyScript, timeout: 20) {
+                            guard self.isCurrent(gen) else { return }
                             let heavySnap = MonitorParser.parse(heavy)
                             snap.processes = heavySnap.processes
                             snap.docker = heavySnap.docker
@@ -98,14 +151,17 @@ final class MonitorService: ObservableObject {
                         snap.services = previous.services
                         snap.listeningPorts = previous.listeningPorts
                     }
+                    guard self.isCurrent(gen) else { return }
                     self.previous = snap
                     await MainActor.run {
+                        guard self.isCurrent(gen) else { return }
                         self.snapshot = snap
                         self.history.append(snap)
                         if self.history.count > 60 {
                             self.history.removeFirst(self.history.count - 60)
                         }
                         self.errorText = nil
+                        self.lastSuccessAt = Date()
                         self.checkAlerts(snap: snap, host: host, state: state)
                         // Widget 时间线刷新节流到 30 秒一次，避免每轮 reload。
                         if self.lastWidgetReload == nil
@@ -116,22 +172,64 @@ final class MonitorService: ObservableObject {
                         }
                     }
                 } catch {
-                    await MainActor.run { self.errorText = error.localizedDescription }
+                    guard self.isCurrent(gen), !Task.isCancelled else { return }
+                    await MainActor.run {
+                        guard self.isCurrent(gen) else { return }
+                        self.errorText = LocalizedErrorText.text(for: error)
+                        // 采样失败即把小组件标离线，不让旧 online 冒充实时。
+                        WidgetSnapshotWriter.write(host: host, snapshot: self.snapshot,
+                                                   online: false, state: state)
+                    }
                 }
+                guard self.isCurrent(gen) else { return }
                 // 自定义卡片：仅监控页全量模式采样，不与交互输入抢占；
                 // 按卡片间隔到期才跑，省电模式拉长 3 倍。
                 if self.fullMode {
-                    await self.sampleCustomCards(connection: connection, state: state)
+                    await self.sampleCustomCards(connection: connection,
+                                                 state: state, generation: gen)
                 }
-                var interval = max(state.settings.monitorIntervalSeconds, 1)
-                if state.settings.powerSavingEnabled
-                    || ProcessInfo.processInfo.isLowPowerModeEnabled {
-                    interval *= 3
-                }
-                if !self.fullMode {
-                    interval = max(interval, 5)
-                }
+                let interval = MonitorTiming.effectiveInterval(
+                    base: state.settings.monitorIntervalSeconds,
+                    fullMode: self.fullMode,
+                    powerSaving: state.settings.powerSavingEnabled
+                        || ProcessInfo.processInfo.isLowPowerModeEnabled)
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+            }
+        }
+    }
+
+    private func isCurrent(_ gen: Int) -> Bool {
+        gen == generation && !Task.isCancelled
+    }
+
+    /// exec 超时竞速：continuation 先到先得，超时抛错进入失败路径，
+    /// 迟到结果丢弃（不用 TaskGroup，它会等子任务结束使超时失效）。
+    private static func execWithTimeout(connection: SSHConnection,
+                                        command: String,
+                                        timeout: TimeInterval,
+                                        maxResponseSize: Int = 4 * 1024 * 1024)
+        async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            let lock = NSLock()
+            var resumed = false
+            func finish(_ result: Result<String, Error>) {
+                lock.lock()
+                guard !resumed else { lock.unlock(); return }
+                resumed = true
+                lock.unlock()
+                continuation.resume(with: result)
+            }
+            Task {
+                do {
+                    finish(.success(try await connection.exec(
+                        command, maxResponseSize: maxResponseSize)))
+                } catch {
+                    finish(.failure(error))
+                }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                finish(.failure(FreeshellError.message(
+                    L10n.t("error.network.timeout"))))
             }
         }
     }
@@ -167,50 +265,84 @@ final class MonitorService: ObservableObject {
 
     /// 自定义监控命令采样：到期卡片逐个 exec，结果截断展示；
     /// 失败显示错误文本，不影响主监控。后台已在主循环暂停。
-    private func sampleCustomCards(connection: SSHConnection, state: AppState) async {
+    private func sampleCustomCards(connection: SSHConnection, state: AppState,
+                                   generation gen: Int) async {
         let powerSaving = state.settings.powerSavingEnabled
             || ProcessInfo.processInfo.isLowPowerModeEnabled
+        // 采样开始时快照卡片定义；执行期间卡片被编辑/删除则结果作废，
+        // 防旧命令输出写进新卡片。
         for card in state.settings.customMonitorCards
         where !card.command.trimmingCharacters(in: .whitespaces).isEmpty {
-            var interval = max(card.intervalSeconds, 10)
-            if powerSaving { interval *= 3 }
+            guard isCurrent(gen) else { return }
+            let interval = MonitorTiming.customEffectiveInterval(
+                base: card.intervalSeconds, powerSaving: powerSaving)
             if let last = lastCustomSample[card.id],
                Date().timeIntervalSince(last) < interval {
                 continue
             }
             lastCustomSample[card.id] = Date()
             do {
-                let output = try await connection.exec(
-                    card.command, maxResponseSize: 64 * 1024)
+                let output = try await Self.execWithTimeout(
+                    connection: connection, command: card.command,
+                    timeout: 30, maxResponseSize: 64 * 1024)
+                guard isCurrent(gen),
+                      state.settings.customMonitorCards.first(
+                        where: { $0.id == card.id }) == card else { continue }
                 let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
                 await MainActor.run {
+                    guard self.isCurrent(gen) else { return }
                     self.customResults[card.id] = String(trimmed.prefix(2000))
                     self.customUpdatedAt[card.id] = Date()
+                    self.customErrors[card.id] = nil
                 }
             } catch {
+                guard isCurrent(gen), !Task.isCancelled else { return }
                 await MainActor.run {
-                    self.customResults[card.id] = error.localizedDescription
+                    guard self.isCurrent(gen) else { return }
+                    // 失败单独记错误，保留上次成功结果供对照。
+                    self.customErrors[card.id] = LocalizedErrorText.text(for: error)
                     self.customUpdatedAt[card.id] = Date()
                 }
             }
         }
     }
 
+    /// 卡片删除后清理残留结果。
+    func pruneCustomCards(validIDs: Set<UUID>) {
+        customResults = customResults.filter { validIDs.contains($0.key) }
+        customUpdatedAt = customUpdatedAt.filter { validIDs.contains($0.key) }
+        customErrors = customErrors.filter { validIDs.contains($0.key) }
+        lastCustomSample = lastCustomSample.filter { validIDs.contains($0.key) }
+    }
+
     func stop() {
+        generation += 1
         task?.cancel()
         task = nil
         isSampling = false
+        // 停止采样（断开/切主机）即把小组件标离线并刷新，
+        // 不等 30 秒节流窗口。
+        if let host = boundHost, let state = boundState, lastSuccessAt != nil {
+            WidgetSnapshotWriter.write(host: host, snapshot: snapshot,
+                                       online: false, state: state)
+        }
+        boundHost = nil
+        boundState = nil
     }
 
     func dockerAction(connection: SSHConnection, containerID: String, action: String) async throws {
         let allowed = ["start", "stop", "restart"]
-        guard allowed.contains(action) else { return }
+        guard allowed.contains(action) else {
+            throw FreeshellError.message(L10n.t("monitor.action.failed"))
+        }
         _ = try await connection.exec("docker \(action) \(TerminalSession.shellQuoted(containerID))")
     }
 
     func serviceAction(connection: SSHConnection, service: String, action: String) async throws {
         let allowed = ["start", "stop", "restart"]
-        guard allowed.contains(action) else { return }
+        guard allowed.contains(action) else {
+            throw FreeshellError.message(L10n.t("monitor.action.failed"))
+        }
         _ = try await connection.exec("systemctl \(action) \(TerminalSession.shellQuoted(service))")
     }
 }
@@ -236,7 +368,9 @@ enum WidgetSnapshotWriter {
             netRxRate: snapshot?.netRxRate,
             netTxRate: snapshot?.netTxRate,
             updatedAt: Date())
-        current.hosts.removeAll { $0.id == host.id }
+        // 已删主机条目一并清掉，不残留小组件。
+        let validIDs = Set(state.hosts.map { $0.id })
+        current.hosts.removeAll { $0.id == host.id || !validIDs.contains($0.id) }
         current.hosts.insert(entry, at: 0)
         // 收藏与最近优先，保留全部已采样主机供大尺寸小组件展示
         let order = state.hosts.sorted {

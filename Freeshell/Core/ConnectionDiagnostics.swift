@@ -111,6 +111,7 @@ final class ConnectionDiagnostics: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var hasRun = false
     private var task: Task<Void, Never>?
+    private var generation = 0
 
     // 各阶段超时（秒）。认证阶段内含 Citadel 自身 20s 建连超时，外层略宽。
     private enum Timeout {
@@ -122,36 +123,40 @@ final class ConnectionDiagnostics: ObservableObject {
     }
 
     func cancel() {
+        generation += 1
         task?.cancel()
+        task = nil
+        isRunning = false
     }
 
     func run(host: HostProfile, state: AppState) {
+        // 已在跑则不重复启动（防连点重复登录触发 fail2ban）；
+        // 取消后可立即重跑，旧任务结果按代次丢弃。
         guard !isRunning else { return }
-        task?.cancel()
+        generation += 1
+        let gen = generation
         isRunning = true
         hasRun = true
         task = Task { [weak self] in
             guard let self else { return }
             await self.execute(host: host, state: state)
-            self.isRunning = false
+            if self.generation == gen {
+                self.isRunning = false
+                self.task = nil
+            }
         }
     }
 
     // MARK: 流程
 
     private func execute(host: HostProfile, state: AppState) async {
-        // 链：outermost … target。跳板环路直接判失败。
-        var chain: [HostProfile] = [host]
-        var visited: Set<UUID> = [host.id]
-        var cursor = host
-        var loop = false
-        while let jumpID = cursor.jumpHostID, let jump = state.host(id: jumpID) {
-            if visited.contains(jump.id) { loop = true; break }
-            visited.insert(jump.id)
-            chain.insert(jump, at: 0)
-            cursor = jump
-        }
-        if loop {
+        // 链：outermost … target。跳板缺失/成环直接判失败，
+        // 绝不把目标当直连继续诊断（与连接语义一致）。
+        let chain: [HostProfile]
+        switch JumpChainResolver.resolve(host: host, hosts: state.hosts) {
+        case .success(let resolved):
+            chain = resolved
+        case .failure:
             steps = [DiagStep(id: "chain", titleKey: "diag.step.chain",
                               status: .failed, failure: .jump)]
             return
@@ -265,69 +270,104 @@ final class ConnectionDiagnostics: ObservableObject {
             }
             try Task.checkCancellation()
 
-            // 4) 跳板逐跳：每跳完整登录验证，再经该跳测下一跳 TCP+banner。
+            // 4) 认证去重：先做一次完整目标登录（经全部跳板/代理）。
+            // 成功即证明每跳登录与下一跳可达，不再逐跳重复登录
+            // （旧流程跳板登录两次，fail2ban/限流风险翻倍）；
+            // 失败才逐跳隔离定位，且目标不再二次登录。
             if chain.count > 1 {
                 for index in 0..<(chain.count - 1) {
-                    let hop = chain[index]
-                    let next = chain[index + 1]
-                    var hopConnection: SSHConnection?
-                    try await runStep("jumpAuth-\(index)", classify: { error in
-                        Self.classify(error, host: hop, state: state, isJump: true,
-                                              hasProxy: index == 0 && proxy != nil)
-                    }) {
-                        let start = Date()
-                        let connection = try await Self.connectWithTimeout(
-                            host: hop, state: state, timeout: Timeout.connect)
-                        hopConnection = connection
-                        return ("\(hop.hostname):\(hop.port)",
-                                Date().timeIntervalSince(start) * 1000)
-                    }
-                    guard let connection = hopConnection else {
-                        throw DiagProbeError.failure(.jump, nil)
-                    }
-                    do {
-                        try await runStep("jumpBanner-\(index)") {
-                            let start = Date()
-                            let channel: Channel
-                            do {
-                                channel = try await Self.withTimeout(Timeout.banner, failure: .jump) {
-                                    try await connection.client.createDirectTCPIPChannel(
-                                        using: SSHChannelType.DirectTCPIP(
-                                            targetHost: next.hostname, targetPort: next.port,
-                                            originatorAddress: try SocketAddress(
-                                                ipAddress: "127.0.0.1", port: 0))
-                                    ) { _ in connection.client.eventLoop.makeSucceededFuture(()) }
-                                }
-                            } catch let error as DiagProbeError {
-                                throw error
-                            } catch {
-                                throw DiagProbeError.failure(.jump, error.localizedDescription)
-                            }
-                            defer { channel.close(promise: nil) }
-                            let banner = try await Self.readBanner(channel: channel,
-                                                                   timeout: Timeout.banner)
-                            return (banner, Date().timeIntervalSince(start) * 1000)
-                        }
-                    } catch {
-                        await connection.close()
-                        throw error
-                    }
-                    await connection.close()
-                    try Task.checkCancellation()
+                    markRunning("jumpAuth-\(index)")
                 }
-            }
-
-            // 5) 目标认证：完整连接（经跳板/代理）后立即关闭。
-            try await runStep("auth", classify: { error in
-                Self.classify(error, host: host, state: state, isJump: false,
-                                              hasProxy: chain.count == 1 && proxy != nil)
-            }) {
-                let start = Date()
-                let connection = try await Self.connectWithTimeout(
-                    host: host, state: state, timeout: Timeout.connect)
-                await connection.close()
-                return (L10n.t("diag.detail.authOK"),
-                        Date().timeIntervalSince(start) * 1000)
+                markRunning("auth")
+                let authStart = Date()
+                do {
+                    let connection = try await Self.connectWithTimeout(
+                        host: host, state: state, timeout: Timeout.connect)
+                    await connection.close()
+                    let ms = Date().timeIntervalSince(authStart) * 1000
+                    for index in 0..<(chain.count - 1) {
+                        markOK("jumpAuth-\(index)", durationMs: ms, detail: nil)
+                        markOK("jumpBanner-\(index)", durationMs: ms, detail: nil)
+                    }
+                    markOK("auth", durationMs: ms,
+                           detail: L10n.t("diag.detail.authOK"))
+                } catch {
+                    let authError = error
+                    // 逐跳隔离：定位是哪一跳坏了。
+                    for index in 0..<(chain.count - 1) {
+                        let hop = chain[index]
+                        let next = chain[index + 1]
+                        var hopConnection: SSHConnection?
+                        try await runStep("jumpAuth-\(index)", classify: { error in
+                            Self.classify(error, host: hop, state: state, isJump: true,
+                                                  hasProxy: index == 0 && proxy != nil)
+                        }) {
+                            let start = Date()
+                            let connection = try await Self.connectWithTimeout(
+                                host: hop, state: state, timeout: Timeout.connect)
+                            hopConnection = connection
+                            return ("\(hop.hostname):\(hop.port)",
+                                    Date().timeIntervalSince(start) * 1000)
+                        }
+                        guard let connection = hopConnection else {
+                            throw DiagProbeError.failure(.jump, nil)
+                        }
+                        do {
+                            try await runStep("jumpBanner-\(index)") {
+                                let start = Date()
+                                let channel: Channel
+                                do {
+                                    channel = try await Self.withTimeout(Timeout.banner, failure: .jump) {
+                                        try await connection.client.createDirectTCPIPChannel(
+                                            using: SSHChannelType.DirectTCPIP(
+                                                targetHost: next.hostname, targetPort: next.port,
+                                                originatorAddress: try SocketAddress(
+                                                    ipAddress: "127.0.0.1", port: 0))
+                                        ) { _ in connection.client.eventLoop.makeSucceededFuture(()) }
+                                    }
+                                } catch let error as DiagProbeError {
+                                    throw error
+                                } catch {
+                                    throw DiagProbeError.failure(
+                                        .jump, DiagnosticRedactor.redact(
+                                            error.localizedDescription))
+                                }
+                                defer { channel.close(promise: nil) }
+                                let banner = try await Self.readBanner(channel: channel,
+                                                                       timeout: Timeout.banner)
+                                return (banner, Date().timeIntervalSince(start) * 1000)
+                            }
+                        } catch {
+                            await connection.close()
+                            throw error
+                        }
+                        await connection.close()
+                        try Task.checkCancellation()
+                    }
+                    // 跳板全通但目标登录失败：用首次完整登录的错误归因，
+                    // 不再重复登录目标。
+                    markFailed("auth",
+                               failure: Self.classify(
+                                   authError, host: host, state: state,
+                                   isJump: false, hasProxy: false),
+                               detail: DiagnosticRedactor.redact(
+                                   authError.localizedDescription),
+                               durationMs: Date().timeIntervalSince(authStart) * 1000)
+                    throw authError
+                }
+            } else {
+                // 5) 无跳板目标认证：完整连接后立即关闭（只登录一次）。
+                try await runStep("auth", classify: { error in
+                    Self.classify(error, host: host, state: state, isJump: false,
+                                                  hasProxy: proxy != nil)
+                }) {
+                    let start = Date()
+                    let connection = try await Self.connectWithTimeout(
+                        host: host, state: state, timeout: Timeout.connect)
+                    await connection.close()
+                    return (L10n.t("diag.detail.authOK"),
+                            Date().timeIntervalSince(start) * 1000)
+                }
             }
         } catch {
             // 失败/取消后未执行的阶段标 skipped；取消单独归类到正在跑的阶段。
@@ -367,7 +407,7 @@ final class ConnectionDiagnostics: ObservableObject {
                 markFailed(id, failure: failure, detail: detail, durationMs: ms)
             } else {
                 markFailed(id, failure: classify?(error) ?? .unknown,
-                           detail: error.localizedDescription, durationMs: ms)
+                           detail: DiagnosticRedactor.redact(error.localizedDescription), durationMs: ms)
             }
             throw error
         }
@@ -580,13 +620,13 @@ final class ConnectionDiagnostics: ObservableObject {
                         connection.cancel()
                     case .failed(let error):
                         box.resume(.failure(DiagProbeError.failure(
-                            classifyNW(error), error.localizedDescription)))
+                            classifyNW(error), DiagnosticRedactor.redact(error.localizedDescription))))
                     case .waiting(let error):
                         // waiting 可能自愈；仅记录，超时时按此归因。
                         if case .posix(let code) = error,
                            code == .ECONNREFUSED || code == .EHOSTUNREACH || code == .ENETUNREACH {
                             box.resume(.failure(DiagProbeError.failure(
-                                classifyNW(error), error.localizedDescription)))
+                                classifyNW(error), DiagnosticRedactor.redact(error.localizedDescription))))
                             connection.cancel()
                         }
                     default:
@@ -661,12 +701,12 @@ final class ConnectionDiagnostics: ObservableObject {
                         receiveMore()
                     case .failed(let error):
                         box.resume(.failure(DiagProbeError.failure(
-                            classifyNW(error), error.localizedDescription)))
+                            classifyNW(error), DiagnosticRedactor.redact(error.localizedDescription))))
                     case .waiting(let error):
                         if case .posix(let code) = error,
                            code == .ECONNREFUSED || code == .EHOSTUNREACH || code == .ENETUNREACH {
                             box.resume(.failure(DiagProbeError.failure(
-                                classifyNW(error), error.localizedDescription)))
+                                classifyNW(error), DiagnosticRedactor.redact(error.localizedDescription))))
                             connection.cancel()
                         }
                     default:
@@ -697,7 +737,7 @@ final class ConnectionDiagnostics: ObservableObject {
                 box.set(cont)
                 channel.pipeline.addHandler(handler).whenFailure { error in
                     box.resume(.failure(DiagProbeError.failure(.bannerInvalid,
-                                                               error.localizedDescription)))
+                                                               DiagnosticRedactor.redact(error.localizedDescription))))
                 }
                 _ = channel.eventLoop.scheduleTask(in: .milliseconds(Int64(timeout * 1000))) {
                     box.resume(.failure(DiagProbeError.failure(.bannerTimeout, nil)))
@@ -736,7 +776,7 @@ final class ConnectionDiagnostics: ObservableObject {
 
         func errorCaught(context: ChannelHandlerContext, error: Error) {
             box.resume(.failure(DiagProbeError.failure(.bannerInvalid,
-                                                       error.localizedDescription)))
+                                                       DiagnosticRedactor.redact(error.localizedDescription))))
             context.close(promise: nil)
         }
     }

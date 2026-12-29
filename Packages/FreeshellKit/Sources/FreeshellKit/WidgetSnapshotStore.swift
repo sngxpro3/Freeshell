@@ -48,6 +48,9 @@ public final class WidgetSnapshotStore {
             try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true, attributes: nil)
             let data = try JSONCoding.makeEncoder().encode(snapshot)
             try data.write(to: fileURL, options: [.atomic])
+            // 快照含主机名/地址：权限收紧，仅本用户可读写。
+            try? fileManager.setAttributes([.posixPermissions: 0o600],
+                                           ofItemAtPath: fileURL.path)
         } catch {
             throw FreeshellKitError.ioFailure(file: fileName)
         }
@@ -57,6 +60,28 @@ public final class WidgetSnapshotStore {
     public func load() -> WidgetSnapshot? {
         guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return nil }
         return try? JSONCoding.makeDecoder().decode(WidgetSnapshot.self, from: data)
+    }
+
+    /// 移除指定主机条目（删主机/覆盖导入后清理，避免小组件残留已删主机）。
+    public func removeHosts(ids: Set<UUID>) {
+        guard var snapshot = load() else { return }
+        let before = snapshot.hosts.count
+        snapshot.hosts.removeAll { ids.contains($0.id) }
+        if snapshot.hosts.count != before {
+            snapshot.generatedAt = Date()
+            try? save(snapshot)
+        }
+    }
+
+    /// 只保留指定主机条目（覆盖导入后与现存主机对齐）。
+    public func retainHosts(ids: Set<UUID>) {
+        guard var snapshot = load() else { return }
+        let before = snapshot.hosts.count
+        snapshot.hosts.removeAll { !ids.contains($0.id) }
+        if snapshot.hosts.count != before {
+            snapshot.generatedAt = Date()
+            try? save(snapshot)
+        }
     }
 
     /// 删除快照文件（不存在时静默成功）。

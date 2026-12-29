@@ -16,6 +16,7 @@ struct HostListView: View {
     @State private var passwordPromptHost: HostProfile?
     @State private var passwordInput = ""
     @State private var pingResults: [UUID: Double] = [:]
+    @State private var pingGeneration: [UUID: Int] = [:]
     @State private var showImport = false
     @State private var deployKeyHost: HostProfile?
     @State private var diagnosticsHost: HostProfile? // 项5 诊断入口
@@ -23,6 +24,8 @@ struct HostListView: View {
     @State private var deleteTarget: HostProfile?
     @State private var showQRScan = false
     @State private var infoText: String?
+    /// 深链/小组件待执行命令：连接成功后先确认再发送，防外部链接自动执行。
+    @State private var pendingCommandConfirm: (session: TerminalSession, command: String)?
 
     struct HostKeyPrompt: Identifiable {
         let id = UUID()
@@ -92,7 +95,7 @@ struct HostListView: View {
             .sheet(isPresented: $showImport) { importSheet }
             .sheet(isPresented: $showQRScan) {
                 NavigationView {
-                    QRScannerView { payload in
+                    QRScannerView(deniedText: lm.t("qr.camera.denied")) { payload in
                         showQRScan = false
                         importQRHost(payload)
                     }
@@ -145,10 +148,15 @@ struct HostListView: View {
                         }
                         Section {
                             Button(lm.t("hosts.connect")) {
-                                let password = passwordInput
+                                var password = passwordInput
                                 passwordInput = ""
                                 passwordPromptHost = nil
                                 connect(host, passwordOverride: password, savePassword: true)
+                                password = ""
+                            }
+                            Button(lm.t("common.cancel")) {
+                                passwordInput = ""
+                                passwordPromptHost = nil
                             }
                         }
                     }
@@ -168,6 +176,22 @@ struct HostListView: View {
             if !state.settings.powerSavingEnabled {
                 pingAll()
             }
+        }
+        .alert(isPresented: Binding(
+            get: { pendingCommandConfirm != nil },
+            set: { if !$0 { pendingCommandConfirm = nil } })) {
+            Alert(title: Text(lm.t("common.danger.confirm.title")),
+                  message: Text(lm.tf("deeplink.command.confirm",
+                                       pendingCommandConfirm?.command ?? "")),
+                  primaryButton: .destructive(Text(lm.t("common.confirm"))) {
+                      if let pending = pendingCommandConfirm {
+                          pending.session.send(text: pending.command + "\n")
+                      }
+                      pendingCommandConfirm = nil
+                  },
+                  secondaryButton: .cancel(Text(lm.t("common.cancel"))) {
+                      pendingCommandConfirm = nil
+                  })
         }
         .alert(item: $deleteTarget) { host in
             Alert(title: Text(lm.t("common.danger.confirm.title")),
@@ -289,22 +313,29 @@ struct HostListView: View {
         }
     }
 
-    /// 上次延迟持久化（UserDefaults），进列表先显示旧值再刷新。
+    /// 上次延迟持久化（带时间戳）：超过 24 小时或主机已删的记录丢弃。
     private func loadPersistedPings() {
         guard pingResults.isEmpty,
-              let raw = UserDefaults.standard.dictionary(forKey: "freeshell.lastPings")
+              let raw = UserDefaults.standard.dictionary(forKey: "freeshell.lastPings.v2")
         else { return }
+        let validIDs = Set(state.hosts.map { $0.id })
         for (key, value) in raw {
-            if let id = UUID(uuidString: key), let ms = value as? Double {
-                pingResults[id] = ms
-            }
+            guard let id = UUID(uuidString: key), validIDs.contains(id),
+                  let entry = value as? [String: Double],
+                  let ms = entry["ms"], let at = entry["at"],
+                  Date().timeIntervalSince1970 - at < 24 * 3600 else { continue }
+            pingResults[id] = ms
         }
     }
 
     private func persistPings() {
+        let now = Date().timeIntervalSince1970
+        let validIDs = Set(state.hosts.map { $0.id })
         let raw = Dictionary(uniqueKeysWithValues:
-            pingResults.map { ($0.key.uuidString, $0.value) })
-        UserDefaults.standard.set(raw, forKey: "freeshell.lastPings")
+            pingResults.filter { validIDs.contains($0.key) }
+                .map { ($0.key.uuidString, ["ms": $0.value, "at": now]) })
+        UserDefaults.standard.set(raw, forKey: "freeshell.lastPings.v2")
+        UserDefaults.standard.removeObject(forKey: "freeshell.lastPings")
     }
 
     private func hostRow(_ host: HostProfile) -> some View {
@@ -365,6 +396,9 @@ struct HostListView: View {
             Button(action: {
                 var copy = host
                 copy.id = UUID()
+                copy.lastConnectedAt = nil
+                copy.createdAt = Date()
+                copy.updatedAt = Date()
                 copy.name = host.name + " copy"
                 state.hosts.append(copy)
                 state.save()
@@ -429,7 +463,7 @@ struct HostListView: View {
             infoText = lm.tf("qr.imported",
                              host.name.isEmpty ? host.hostname : host.name)
         } catch {
-            alertText = error.localizedDescription
+            alertText = LocalizedErrorText.text(for: error)
         }
     }
 
@@ -441,22 +475,59 @@ struct HostListView: View {
                     TextEditor(text: $importText).frame(minHeight: 180)
                 }
                 Section {
-                    Button(lm.t("hosts.import.do")) {
-                        let parsed = SSHConfigParser.hostProfiles(from: SSHConfigParser.parse(importText))
-                        for host in parsed where !state.hosts.contains(where: {
-                            $0.hostname == host.hostname && $0.port == host.port && $0.username == host.username
-                        }) {
-                            state.hosts.append(host)
-                        }
-                        state.save()
-                        importText = ""
-                        showImport = false
-                    }
+                    Button(lm.t("hosts.import.do")) { importSSHConfig() }
                 }
             }
             .navigationBarTitle(lm.t("hosts.import.sshconfig"), displayMode: .inline)
             .navigationBarItems(trailing: Button(lm.t("common.cancel")) { showImport = false })
         }
+    }
+
+    /// ssh_config 导入：白名单清洗、重复计数反馈、ProxyJump 别名匹配。
+    private func importSSHConfig() {
+        let entries = SSHConfigParser.parse(String(importText.prefix(1_000_000)))
+        var added: [HostProfile] = []
+        var skipped = 0
+        var unresolvedJump = 0
+        for entry in entries {
+            let alias = entry.aliases.first ?? ""
+            guard !alias.isEmpty, alias != "*" else { skipped += 1; continue }
+            var host = ImportValidation.sanitizedHost(
+                HostProfile(name: alias, hostname: entry.hostName ?? alias,
+                            port: entry.port ?? 22, username: entry.user ?? "",
+                            authKind: entry.identityFile != nil
+                                ? AuthKind.key.rawValue : AuthKind.password.rawValue),
+                stripExecutable: true)
+            host.authKind = entry.identityFile != nil
+                ? AuthKind.key.rawValue : AuthKind.password.rawValue
+            let duplicate = (state.hosts + added).contains {
+                $0.hostname == host.hostname && $0.port == host.port
+                    && $0.username == host.username
+            }
+            if duplicate || host.hostname.isEmpty { skipped += 1; continue }
+            added.append(host)
+        }
+        let byAlias = Dictionary((state.hosts + added).map { ($0.name, $0.id) },
+                                 uniquingKeysWith: { first, _ in first })
+        for entry in entries {
+            guard let jumpAlias = entry.proxyJump?.split(separator: ",").first
+                    .map({ $0.trimmingCharacters(in: .whitespaces) }),
+                  !jumpAlias.isEmpty else { continue }
+            let hostPart = jumpAlias.split(separator: "@").last.map(String.init) ?? jumpAlias
+            let aliasOnly = hostPart.split(separator: ":").first.map(String.init) ?? hostPart
+            let alias = entry.aliases.first ?? ""
+            guard let idx = added.firstIndex(where: { $0.name == alias }) else { continue }
+            if let jumpID = byAlias[aliasOnly], jumpID != added[idx].id {
+                added[idx].jumpHostID = jumpID
+            } else { unresolvedJump += 1 }
+        }
+        state.hosts.append(contentsOf: added)
+        state.save()
+        importText = ""
+        showImport = false
+        infoText = lm.tf("hosts.import.done", added.count, skipped)
+            + (unresolvedJump > 0
+                ? "\n" + lm.tf("hosts.import.jump.unresolved", unresolvedJump) : "")
     }
 
     private func relativeTime(_ date: Date) -> String {
@@ -466,27 +537,42 @@ struct HostListView: View {
     }
 
     private func deleteHost(_ host: HostProfile) {
-        state.hosts.removeAll { $0.id == host.id }
-        KeychainStore.shared.delete(KeychainStore.passwordAccount(hostID: host.id))
-        state.save()
+        state.deleteHost(id: host.id)
+        pingResults[host.id] = nil
+        pingGeneration[host.id] = nil
+        persistPings()
     }
 
     private func ping(_ host: HostProfile) {
+        if let error = state.jumpChainError(for: host) {
+            alertText = error
+            return
+        }
+        let generation = (pingGeneration[host.id] ?? 0) + 1
+        pingGeneration[host.id] = generation
         Task {
-            if let ms = await PingService.measure(host: host.hostname, port: host.port) {
-                await MainActor.run {
-                    pingResults[host.id] = ms
-                    persistPings()
-                }
+            let ms = await PingService.measure(host: host, hosts: state.hosts)
+            await MainActor.run {
+                guard pingGeneration[host.id] == generation else { return }
+                pingResults[host.id] = ms
+                persistPings()
             }
         }
     }
 
     private func pingAll() {
-        for host in state.hosts { ping(host) }
+        // 分批启动（每批 8 台间隔 0.5s），避免同时开几十条 TCP。
+        for (index, host) in state.hosts.enumerated() {
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + Double(index / 8) * 0.5) { ping(host) }
+        }
     }
 
     private func connect(_ host: HostProfile, passwordOverride: String? = nil, savePassword: Bool = false) {
+        if let error = state.jumpChainError(for: host) {
+            alertText = error
+            return
+        }
         if passwordOverride == nil, host.authKind == "password",
            (KeychainStore.shared.string(for: KeychainStore.passwordAccount(hostID: host.id)) ?? "").isEmpty {
             passwordPromptHost = host
@@ -499,11 +585,16 @@ struct HostListView: View {
                     host: host, state: state, passwordOverride: passwordOverride)
                 if let command = state.pendingCommand {
                     state.pendingCommand = nil
-                    session.send(text: command + "\n")
+                    // 深链派发前已确认主机+来源+命令，此处直接发送，
+                    // 不再二次确认（B14/B15）。
+                    await MainActor.run {
+                        session.send(text: command + "\n")
+                    }
                 }
-                if savePassword, let passwordOverride {
-                    KeychainStore.shared.set(passwordOverride,
-                                             for: KeychainStore.passwordAccount(hostID: host.id))
+                if savePassword, let passwordOverride,
+                   !KeychainStore.shared.set(passwordOverride,
+                       for: KeychainStore.passwordAccount(hostID: host.id)) {
+                    await MainActor.run { alertText = lm.t("settings.keychain.failed") }
                 }
                 await MainActor.run { connectingHost = nil }
             } catch let error as FreeshellError {
@@ -522,13 +613,13 @@ struct HostListView: View {
                                                       passwordOverride: passwordOverride,
                                                       savePassword: savePassword)
                     default:
-                        alertText = error.localizedDescription
+                        alertText = LocalizedErrorText.text(for: error)
                     }
                 }
             } catch {
                 await MainActor.run {
                     connectingHost = nil
-                    alertText = error.localizedDescription
+                    alertText = LocalizedErrorText.text(for: error)
                 }
             }
         }

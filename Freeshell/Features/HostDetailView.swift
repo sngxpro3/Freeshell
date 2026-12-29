@@ -15,6 +15,20 @@ struct HostDetailView: View {
     @StateObject private var sftp = SFTPService()
     @StateObject private var monitor = MonitorService()
     @StateObject private var forwarding = ForwardingService()
+    /// 会话状态刷新 tick：session 是 @State 持有的对象，
+    /// 其 @Published 变化不会自动刷新本视图，靠 objectWillChange
+    /// 订阅递增 tick 强制重算（状态/指纹/连接变化即时可见）。
+    @State private var sessionTick: Int = 0
+    /// 已绑定服务的连接代次（重连后重绑 SFTP/监控，不对旧连接操作）。
+    @State private var attachedGeneration: Int?
+    /// SFTP 上次因分段切换打开的目录（cwd 未变不重置用户导航）。
+    @State private var lastSFTPOpenedDirectory: String?
+    @State private var sftpSegmentOpenedOnce = false
+
+    /// 最新主机配置（编辑后立即生效）。
+    var liveHost: HostProfile {
+        state.host(id: host.id) ?? host
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,6 +53,7 @@ struct HostDetailView: View {
                             TerminalScreen(session: session,
                                            onOpenMonitor: { segment = 2 },
                                            onOpenSFTP: { segment = 1 })
+                                .id(session.id)
                                 .frame(width: geo.size.width * 0.56)
                             Divider()
                             detailPanel(session: session)
@@ -52,33 +67,72 @@ struct HostDetailView: View {
                 connectPlaceholder
             }
         }
-        .navigationBarTitle(host.name.isEmpty ? host.hostname : host.name, displayMode: .inline)
+        .navigationBarTitle(liveHost.name.isEmpty ? liveHost.hostname : liveHost.name, displayMode: .inline)
         .navigationBarItems(trailing: Button(action: { showDiagnostics = true }) {
             Image(systemName: "waveform.path.ecg")
         })
         .onAppear {
-            if let existing = sessions.sessions.first(where: { $0.host.id == host.id }) {
+            if session?.host.id != host.id {
+                session = nil
+                attachedGeneration = nil
+                sftpSegmentOpenedOnce = false
+                lastSFTPOpenedDirectory = nil
+            }
+            if let existing = sessions.sessions.last(where: {
+                $0.host.id == host.id
+                    && ($0.state == .connected || $0.state == .connecting)
+            }) ?? sessions.sessions.last(where: { $0.host.id == host.id }) {
                 session = existing
                 attachServices(existing)
             }
         }
         .onDisappear {
             monitor.stop()
+            attachedGeneration = nil
+        }
+        .background(sessionChangeObserver)
+        .onChange(of: host.id) { _ in
+            // 导航复用到另一主机：清旧会话绑定与分段状态。
+            session = nil
+            segment = 0
+            attachedGeneration = nil
+            sftpSegmentOpenedOnce = false
+            lastSFTPOpenedDirectory = nil
+            monitor.stop()
+            if let existing = sessions.sessions.last(where: {
+                $0.host.id == host.id
+            }) {
+                session = existing
+                attachServices(existing)
+            }
+        }
+        .onChange(of: liveHost.monitorEnabled) { enabled in
+            if enabled, let session {
+                attachServices(session, force: true)
+            } else if !enabled {
+                monitor.stop()
+            }
         }
         .onChange(of: segment) { newSegment in
             // 监控分段可见时全量采样；停在终端分段时轻量采样降抢占。
             monitor.fullMode = newSegment == 2
             if newSegment == 1, let session {
-                // OSC 7 目录联动：SFTP 打开到终端当前目录。
-                Task { await sftp.openDirectory(session.currentDirectory) }
+                // OSC 7 目录联动：首次进入或 cwd 已变化才打开到
+                // 终端当前目录；cwd 未变时保留用户在 SFTP 的导航位置。
+                if !sftpSegmentOpenedOnce
+                    || lastSFTPOpenedDirectory != session.currentDirectory {
+                    sftpSegmentOpenedOnce = true
+                    lastSFTPOpenedDirectory = session.currentDirectory
+                    Task { await sftp.openDirectory(session.currentDirectory) }
+                }
             }
         }
         .sheet(isPresented: $showDeployKey) {
-            DeployKeyView(host: host)
+            DeployKeyView(host: liveHost)
                 .environmentObject(state).environmentObject(lm)
         }
         .sheet(isPresented: $showDiagnostics) {
-            DiagnosticsView(host: host)
+            DiagnosticsView(host: liveHost)
                 .environmentObject(state).environmentObject(lm)
         }
         .alert(isPresented: Binding(get: { errorText != nil },
@@ -88,18 +142,44 @@ struct HostDetailView: View {
         }
     }
 
+    /// 订阅当前会话的 objectWillChange 刷新本页，并监听
+    /// 连接代次变化重绑服务（重连后 SFTP/监控指向新连接）。
+    @ViewBuilder
+    private var sessionChangeObserver: some View {
+        if let session {
+            Color.clear
+                .frame(width: 0, height: 0)
+                .onReceive(session.objectWillChange) { _ in
+                    sessionTick += 1
+                    // objectWillChange 在 willSet 触发，延后一拍
+                    // 再读 state/代次才是新值。
+                    DispatchQueue.main.async {
+                        if attachedGeneration != session.connectionGeneration,
+                           session.state == .connected {
+                            attachServices(session)
+                        }
+                        if session.state != .connected {
+                            monitor.stop()
+                            attachedGeneration = nil
+                        }
+                    }
+                }
+        }
+    }
+
     @ViewBuilder
     private func detailPanel(session: TerminalSession) -> some View {
         if segment == 0 {
             TerminalScreen(session: session, onOpenMonitor: { segment = 2 },
                            onOpenSFTP: { segment = 1 })
+                .id(session.id)
         } else if segment == 1 {
-            SFTPView(service: sftp, hostID: host.id)
+            SFTPView(service: sftp, hostID: liveHost.id)
                 .environmentObject(state)
         } else if segment == 2 {
             MonitorView(service: monitor, connection: session.connection)
         } else {
-            ForwardView(host: host, service: forwarding,
+            ForwardView(host: liveHost, service: forwarding,
                         connection: session.connection)
         }
     }
@@ -107,9 +187,16 @@ struct HostDetailView: View {
     private var connectPlaceholder: some View {
         VStack(spacing: 16) {
             Image(systemName: "terminal").font(.largeTitle).foregroundColor(.secondary)
-            Text("\(host.username.isEmpty ? "root" : host.username)@\(host.hostname):\(host.port)")
+            Text("\(liveHost.username.isEmpty ? "root" : liveHost.username)@\(liveHost.hostname):\(liveHost.port)")
                 .foregroundColor(.secondary)
             if let pending = session?.pendingHostKey {
+                Text("\(liveHost.name.isEmpty ? pending.hostname : liveHost.name) · \(pending.hostname):\(pending.port)")
+                    .font(.caption.bold())
+                    .foregroundColor(pending.changed ? .red : .orange)
+                if pending.isExpired {
+                    Text(lm.t("hostkey.expired"))
+                        .font(.caption).foregroundColor(.red)
+                }
                 Text(pending.changed
                            ? lm.tf("hostkey.changed.compare", pending.hostname,
                                    pending.expectedFingerprint ?? "-", pending.fingerprint)
@@ -124,7 +211,7 @@ struct HostDetailView: View {
                         .padding(.horizontal, 28).padding(.vertical, 10)
                 }
                 .buttonStyle(DefaultButtonStyle())
-                .disabled(connecting)
+                .disabled(connecting || pending.isExpired)
             } else {
                 Button(action: connect) {
                     if connecting {
@@ -151,10 +238,19 @@ struct HostDetailView: View {
     }
 
     private func connect() {
+        // 已有已连接/连接中会话：聚焦复用，不叠新连接。
+        if let existing = sessions.sessions.last(where: {
+            $0.host.id == host.id
+                && ($0.state == .connected || $0.state == .connecting)
+        }) {
+            session = existing
+            attachServices(existing)
+            return
+        }
         connecting = true
         Task {
             do {
-                let newSession = try await sessions.openSession(host: host, state: state, activate: false)
+                let newSession = try await sessions.openSession(host: liveHost, state: state, activate: false)
                 await MainActor.run {
                     session = newSession
                     connecting = false
@@ -196,12 +292,25 @@ struct HostDetailView: View {
         }
     }
 
-    private func attachServices(_ session: TerminalSession) {
-        guard let connection = session.connection else { return }
+    /// 绑定 SFTP/监控到当前连接：同一连接代次不重复 attach
+    ///（重复 attach 会重置 SFTP 目录、重启监控采样）；
+    /// 重连代次变化或 force（监控开关刚打开）才重绑。
+    private func attachServices(_ session: TerminalSession,
+                                force: Bool = false) {
+        guard session.state == .connected,
+              let connection = session.connection else { return }
+        if !force, attachedGeneration == session.connectionGeneration {
+            return
+        }
+        attachedGeneration = session.connectionGeneration
+        sftpSegmentOpenedOnce = false
+        lastSFTPOpenedDirectory = session.currentDirectory
         Task { await sftp.attach(connection: connection,
                                  initialPath: session.currentDirectory) }
-        if host.monitorEnabled {
-            monitor.start(connection: connection, host: host, state: state)
+        if liveHost.monitorEnabled {
+            monitor.start(connection: connection, host: liveHost, state: state)
+        } else {
+            monitor.stop()
         }
     }
 }
@@ -213,6 +322,7 @@ struct ForwardView: View {
     var host: HostProfile
     @ObservedObject var service: ForwardingService
     var connection: SSHConnection?
+    @State private var nonLoopbackRule: ForwardRule?
 
     var body: some View {
         List {
@@ -231,6 +341,19 @@ struct ForwardView: View {
         }
         .listStyle(InsetGroupedListStyle())
         .fsContentWidth(820)
+        .alert(item: $nonLoopbackRule) { rule in
+            Alert(title: Text(lm.t("common.danger.confirm.title")),
+                  message: Text(lm.t("fwd.error.nonLoopback")),
+                  primaryButton: .destructive(Text(lm.t("common.confirm"))) {
+                      if let connection {
+                          Task {
+                              await service.start(rule: rule, connection: connection,
+                                                  allowNonLoopback: true)
+                          }
+                      }
+                  },
+                  secondaryButton: .cancel(Text(lm.t("common.cancel"))))
+        }
     }
 
     @ViewBuilder
@@ -255,7 +378,9 @@ struct ForwardView: View {
                     get: { ruleState.status == .running || ruleState.status == .starting },
                     set: { on in
                         if on {
-                            if let connection {
+                            if ForwardingService.requiresNonLoopbackConfirmation(rule: rule) {
+                                nonLoopbackRule = rule
+                            } else if let connection {
                                 Task { await service.start(rule: rule, connection: connection) }
                             }
                         } else {

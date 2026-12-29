@@ -1,5 +1,6 @@
 import SwiftUI
-import CryptoKit
+import LocalAuthentication
+import UniformTypeIdentifiers
 import UserNotifications
 import FreeshellKit
 
@@ -21,6 +22,10 @@ struct SettingsView: View {
     @State private var syncPassword = ""
     @State private var syncBusy = false
     @State private var newPIN = ""
+    @State private var currentPIN = ""
+    @State private var confirmPIN = ""
+    @State private var notifyPermission: Notify.Permission = .unknown
+    @State private var showSyncForceConfirm = false
     @State private var showThemePicker = false
     @State private var showFontPicker = false
     @State private var showQRShare = false
@@ -28,7 +33,7 @@ struct SettingsView: View {
     @State private var qrHostID: UUID?
     @State private var pendingBundle: ExportBundle?
     @State private var pendingConflicts: [SyncConflict] = []
-    @State private var conflictResolutions: [UUID: Bool] = [:]
+    @State private var conflictResolutions: [String: Bool] = [:]
     @State private var updateInfo: UpdateChecker.ReleaseInfo?
     @State private var checkingUpdate = false
     @State private var showClearRestoreConfirm = false
@@ -72,22 +77,36 @@ struct SettingsView: View {
                 Section(header: FSSectionHeader(title: lm.t("settings.security"), icon: "lock.shield", tint: .green)) {
                     Toggle(lm.t("settings.applock"), isOn: Binding(
                         get: { state.settings.appLockEnabled },
-                        set: { state.settings.appLockEnabled = $0; state.save() }))
+                        set: { setAppLock($0) }))
                     Toggle(lm.t("settings.biometrics"), isOn: Binding(
                         get: { state.settings.lockWithBiometrics },
-                        set: { state.settings.lockWithBiometrics = $0; state.save() }))
+                        set: { value in
+                            // 关生物识别且无 PIN 时应用锁将无路可解，拒绝。
+                            if !value, state.settings.appLockEnabled,
+                               !PinVerifier.isSet {
+                                alertText = lm.t("settings.applock.needAuth")
+                                return
+                            }
+                            state.settings.lockWithBiometrics = value
+                            state.save()
+                        }))
+                    if PinVerifier.isSet {
+                        SecureField(lm.t("settings.pin.current"), text: $currentPIN)
+                            .keyboardType(.numberPad)
+                    }
                     HStack {
                         SecureField(lm.t("settings.pin.new"), text: $newPIN)
                             .keyboardType(.numberPad)
-                        Button(lm.t("common.save")) {
-                            if newPIN.count >= 4 {
-                                let hash = SHA256.hash(data: Data(newPIN.utf8))
-                                KeychainStore.shared.set(Data(hash).base64EncodedString(),
-                                                         for: KeychainStore.pinHashAccount)
-                                newPIN = ""
-                                infoText = lm.t("settings.pin.saved")
-                            }
-                        }
+                        Button(lm.t("common.save")) { savePIN() }
+                    }
+                    SecureField(lm.t("settings.pin.confirm"), text: $confirmPIN)
+                        .keyboardType(.numberPad)
+                    if let saveError = state.lastSaveError {
+                        Text(saveError).font(.caption).foregroundColor(.red)
+                    }
+                    if state.recoveredFromCorruption {
+                        Text(lm.t("settings.data.recovered"))
+                            .font(.caption).foregroundColor(.orange)
                     }
                     Picker(lm.t("settings.clipboard"), selection: Binding(
                         get: { state.settings.clipboardAutoClearSeconds },
@@ -124,6 +143,16 @@ struct SettingsView: View {
                             in: 1...10, step: 1) {
                         Text(lm.tf("settings.monitor.interval", Int(state.settings.monitorIntervalSeconds)))
                     }
+                    Text(lm.tf("settings.monitor.interval.note",
+                               Int(MonitorTiming.effectiveInterval(
+                                   base: state.settings.monitorIntervalSeconds,
+                                   fullMode: true,
+                                   powerSaving: state.settings.powerSavingEnabled)),
+                               Int(MonitorTiming.effectiveInterval(
+                                   base: state.settings.monitorIntervalSeconds,
+                                   fullMode: false,
+                                   powerSaving: state.settings.powerSavingEnabled))))
+                        .font(.caption).foregroundColor(.secondary)
                     Toggle(lm.t("settings.collapsebanner"), isOn: Binding(
                         get: { state.settings.collapseLoginBanner },
                         set: { state.settings.collapseLoginBanner = $0; state.save() }))
@@ -194,8 +223,12 @@ struct SettingsView: View {
                             state.settings.commandNotifyEnabled = value
                             state.save()
                             if value {
-                                UNUserNotificationCenter.current()
-                                    .requestAuthorization(options: [.alert, .sound]) { _, _ in }
+                                Notify.requestAuthorization { granted in
+                                    notifyPermission = granted ? .authorized : .denied
+                                    if !granted {
+                                        alertText = lm.t("notify.permission.denied")
+                                    }
+                                }
                             }
                         }))
                     Toggle(lm.t("settings.paste.protection"), isOn: Binding(
@@ -270,14 +303,24 @@ struct SettingsView: View {
                                        Int(state.settings.monitorAlertCooldownMinutes)))
                         }
                     }
+                    HStack {
+                        Text(lm.t("notify.permission.status"))
+                        Spacer()
+                        Text(lm.t(notifyPermissionTextKey))
+                            .foregroundColor(.secondary)
+                    }
                     Toggle(lm.t("settings.disconnect.notify"), isOn: Binding(
                         get: { state.settings.disconnectNotifyEnabled },
                         set: { value in
                             state.settings.disconnectNotifyEnabled = value
                             state.save()
                             if value {
-                                UNUserNotificationCenter.current()
-                                    .requestAuthorization(options: [.alert, .sound]) { _, _ in }
+                                Notify.requestAuthorization { granted in
+                                    notifyPermission = granted ? .authorized : .denied
+                                    if !granted {
+                                        alertText = lm.t("notify.permission.denied")
+                                    }
+                                }
                             }
                         }))
                 }
@@ -338,6 +381,8 @@ struct SettingsView: View {
                 Section(header: FSSectionHeader(title: lm.t("settings.backup"),
                                                 icon: "archivebox.fill", tint: .purple),
                         footer: Text(lm.t("settings.backup.footer"))) {
+                    Text(lm.t("settings.export.scope"))
+                        .font(.caption).foregroundColor(.secondary)
                     SecureField(lm.t("settings.export.password"), text: $exportPassword)
                     Toggle(lm.t("settings.export.secrets"), isOn: $includeSecrets)
                     Button(lm.t("settings.export.do")) { exportConfig() }
@@ -477,15 +522,18 @@ struct SettingsView: View {
                         .navigationBarItems(trailing: Button(lm.t("common.close")) { showKeys = false })
                 }
             }
-            .sheet(item: $shareURL) { url in ShareSheet(items: [url]) }
+            .sheet(item: $shareURL, onDismiss: {
+                if let shareURL { try? FileManager.default.removeItem(at: shareURL) }
+                shareURL = nil
+            }) { url in ShareSheet(items: [url]) }
             .sheet(isPresented: $showThemePicker) {
-                DocumentPicker { url in
+                DocumentPicker(contentTypes: [.text, .json, .data]) { url in
                     showThemePicker = false
                     importTheme(from: url)
                 }
             }
             .sheet(isPresented: $showFontPicker) {
-                DocumentPicker { url in
+                DocumentPicker(contentTypes: [.font]) { url in
                     showFontPicker = false
                     if let name = FontImporter.importFont(from: url) {
                         state.settings.fontName = name
@@ -501,7 +549,7 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showQRScan) {
                 NavigationView {
-                    QRScannerView { payload in
+                    QRScannerView(deniedText: lm.t("qr.camera.denied")) { payload in
                         showQRScan = false
                         importQRHost(payload)
                     }
@@ -516,11 +564,13 @@ struct SettingsView: View {
                 conflictSheet
             }
             .sheet(isPresented: $showImportPicker) {
-                DocumentPicker { url in
+                DocumentPicker(contentTypes: [.data]) { url in
                     showImportPicker = false
                     if let data = try? Data(contentsOf: url) {
-                        pendingImportData = data
                         doImport(data: data)
+                    } else {
+                        alertText = lm.t("error.import.invalid")
+                        importPassword = ""
                     }
                 }
             }
@@ -533,6 +583,16 @@ struct SettingsView: View {
                       },
                       secondaryButton: .cancel(Text(lm.t("common.cancel"))))
             }
+            .alert(isPresented: $showSyncForceConfirm) {
+                Alert(title: Text(lm.t("sync.conflict.remoteChanged.title")),
+                      message: Text(lm.t("sync.conflict.remoteChanged.message")),
+                      primaryButton: .destructive(Text(lm.t("sync.conflict.forceUpload"))) {
+                          syncUpload(force: true)
+                      },
+                      secondaryButton: .cancel(Text(lm.t("common.cancel"))) {
+                          syncPassword = ""
+                      })
+            }
             .alert(isPresented: Binding(get: { alertText != nil || infoText != nil },
                                          set: { if !$0 { alertText = nil; infoText = nil } })) {
                 Alert(title: Text(alertText != nil ? lm.t("common.error") : lm.t("common.done")),
@@ -541,6 +601,81 @@ struct SettingsView: View {
             }
         }
         .navigationViewStyle(StackNavigationViewStyle())
+        .onAppear {
+            Notify.permissionStatus { notifyPermission = $0 }
+        }
+        .onDisappear {
+            // 离开设置页清掉全部密码类 State，不长期驻留内存。
+            exportPassword = ""; importPassword = ""
+            webDAVPassword = ""; syncPassword = ""
+            newPIN = ""; currentPIN = ""; confirmPIN = ""
+            pendingImportData = nil
+        }
+    }
+
+    private var notifyPermissionTextKey: String {
+        switch notifyPermission {
+        case .authorized, .provisional, .ephemeral:
+            return "notify.permission.authorized"
+        case .denied: return "notify.permission.denied.short"
+        case .notDetermined: return "notify.permission.notDetermined"
+        case .unknown: return "notify.permission.unknown"
+        }
+    }
+
+    /// 应用锁开启校验：必须已有 PIN，或生物识别可用且已开启，
+    /// 否则锁屏无路可解（旧实现可开锁后被生物识别不可用直接放行）。
+    private func setAppLock(_ enabled: Bool) {
+        if enabled {
+            var error: NSError?
+            let biometricOK = state.settings.lockWithBiometrics
+                && LAContext().canEvaluatePolicy(
+                    .deviceOwnerAuthentication, error: &error)
+            guard PinVerifier.isSet || biometricOK else {
+                alertText = lm.t("settings.applock.needAuth")
+                return
+            }
+        } else if PinVerifier.isSet {
+            // 关闭应用锁需先验当前 PIN（防借用手机者直接关锁）。
+            guard verifyCurrentPIN() else { return }
+        }
+        state.settings.appLockEnabled = enabled
+        state.save()
+    }
+
+    private func verifyCurrentPIN() -> Bool {
+        switch PinVerifier.verify(currentPIN) {
+        case .success:
+            currentPIN = ""
+            return true
+        case .locked(let until):
+            currentPIN = ""
+            alertText = lm.tf("settings.pin.locked",
+                              max(1, Int(until.timeIntervalSinceNow.rounded(.up))))
+            return false
+        case .wrong, .notSet:
+            currentPIN = ""
+            alertText = lm.t("lock.pin.wrong")
+            return false
+        }
+    }
+
+    private func savePIN() {
+        defer { newPIN = ""; confirmPIN = "" }
+        guard newPIN.count >= 4, newPIN.allSatisfy({ $0.isNumber }) else {
+            alertText = lm.t("settings.pin.invalid")
+            return
+        }
+        guard newPIN == confirmPIN else {
+            alertText = lm.t("settings.pin.mismatch")
+            return
+        }
+        if PinVerifier.isSet, !verifyCurrentPIN() { return }
+        guard PinVerifier.setPIN(newPIN) else {
+            alertText = lm.t("settings.keychain.failed")
+            return
+        }
+        infoText = lm.t("settings.pin.saved")
     }
 
     /// 外接键盘快捷键清单（与 TerminalScreen / RootView 实现保持一致）。
@@ -563,80 +698,116 @@ struct SettingsView: View {
     }
 
     private func exportConfig() {
+        defer { exportPassword = "" }
         do {
             let data = try ExportImport.encryptedExport(state: state, password: exportPassword,
                                                         includeSecrets: includeSecrets)
             let url = FileManager.default.temporaryDirectory
                 .appendingPathComponent("freeshell-backup.bin")
-            try data.write(to: url)
+            try data.write(to: url, options: [.atomic])
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o600], ofItemAtPath: url.path)
             shareURL = url
         } catch {
-            alertText = error.localizedDescription
+            alertText = LocalizedErrorText.text(for: error)
         }
     }
 
     private func doImport(data: Data) {
+        defer { importPassword = ""; pendingImportData = nil }
         do {
-            try ExportImport.importEncrypted(data: data, password: importPassword,
-                                             state: state, merge: importMerge)
+            let bundle = try ExportImport.decodeEncrypted(
+                data: data, password: importPassword)
+            if importMerge {
+                let conflicts = ExportImport.conflicts(bundle: bundle, state: state)
+                if !conflicts.isEmpty {
+                    pendingConflicts = conflicts
+                    conflictResolutions = Dictionary(uniqueKeysWithValues:
+                        conflicts.map { ($0.id, $0.defaultKeepRemote) })
+                    pendingBundle = bundle
+                    return
+                }
+            }
+            ExportImport.apply(bundle: bundle, to: state, merge: importMerge)
             infoText = lm.t("settings.import.done")
         } catch {
-            alertText = error.localizedDescription
+            alertText = LocalizedErrorText.text(for: error)
         }
     }
 
-    private func syncUpload() {
-        if !webDAVPassword.isEmpty {
-            KeychainStore.shared.set(webDAVPassword, for: KeychainStore.webDAVPasswordAccount)
-            webDAVPassword = ""
-        }
+    private func stashWebDAVPassword() -> Bool {
+        guard !webDAVPassword.isEmpty else { return true }
+        let ok = KeychainStore.shared.set(
+            webDAVPassword, for: KeychainStore.webDAVPasswordAccount)
+        webDAVPassword = ""
+        if !ok { alertText = lm.t("settings.keychain.failed") }
+        return ok
+    }
+
+    private func syncUpload(force: Bool = false) {
+        guard stashWebDAVPassword() else { syncPassword = ""; return }
         syncBusy = true
+        let password = syncPassword
         Task {
             do {
                 if state.settings.syncKind == "webdav" {
-                    try await SyncService.webDAVUpload(state: state, password: syncPassword)
+                    try await SyncService.webDAVUpload(
+                        state: state, password: password, force: force)
                 } else {
-                    try SyncService.iCloudUpload(state: state, password: syncPassword)
+                    try SyncService.iCloudUpload(
+                        state: state, password: password, force: force)
                 }
-                await MainActor.run { syncBusy = false; infoText = lm.t("settings.sync.upload.done") }
+                await MainActor.run {
+                    syncBusy = false; syncPassword = ""
+                    infoText = lm.t("settings.sync.upload.done")
+                }
+            } catch SyncConflictError.remoteChanged {
+                await MainActor.run {
+                    syncBusy = false
+                    // 保留 syncPassword 供确认后 force 上传，取消时清除。
+                    showSyncForceConfirm = true
+                }
             } catch {
-                await MainActor.run { syncBusy = false; alertText = error.localizedDescription }
+                await MainActor.run {
+                    syncBusy = false; syncPassword = ""
+                    alertText = LocalizedErrorText.text(for: error)
+                }
             }
         }
     }
 
     private func syncDownload() {
-        if !webDAVPassword.isEmpty {
-            KeychainStore.shared.set(webDAVPassword, for: KeychainStore.webDAVPasswordAccount)
-            webDAVPassword = ""
-        }
+        guard stashWebDAVPassword() else { syncPassword = ""; return }
         syncBusy = true
+        let password = syncPassword
         Task {
             do {
                 let bundle: ExportBundle
                 if state.settings.syncKind == "webdav" {
                     bundle = try await SyncService.webDAVFetchBundle(
-                        state: state, password: syncPassword)
+                        state: state, password: password)
                 } else {
-                    bundle = try SyncService.iCloudFetchBundle(password: syncPassword)
+                    bundle = try SyncService.iCloudFetchBundle(password: password)
                 }
                 await MainActor.run {
-                    syncBusy = false
+                    syncBusy = false; syncPassword = ""
                     let conflicts = ExportImport.conflicts(bundle: bundle, state: state)
                     if conflicts.isEmpty {
                         ExportImport.apply(bundle: bundle, to: state, merge: true,
                                            historySource: "sync-download")
                         infoText = lm.t("settings.sync.download.done")
                     } else {
-                        // 有冲突先弹界面逐台选择，不静默覆盖。
                         pendingConflicts = conflicts
                         conflictResolutions = Dictionary(uniqueKeysWithValues:
-                            conflicts.map { ($0.id, $0.remoteUpdatedAt >= $0.localUpdatedAt) })
+                            conflicts.map { ($0.id, $0.defaultKeepRemote) })
                         pendingBundle = bundle
                     }
                 }
             } catch {
-                await MainActor.run { syncBusy = false; alertText = error.localizedDescription }
+                await MainActor.run {
+                    syncBusy = false; syncPassword = ""
+                    alertText = LocalizedErrorText.text(for: error)
+                }
             }
         }
     }
@@ -648,15 +819,17 @@ struct SettingsView: View {
                         footer: Text(lm.t("sync.conflict.footer"))) {
                     ForEach(pendingConflicts) { conflict in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(conflict.hostName).bold()
-                            Text(lm.tf("sync.conflict.local",
-                                       dateText(conflict.localUpdatedAt)))
-                                .font(.caption).foregroundColor(.secondary)
-                            Text(lm.tf("sync.conflict.remote",
-                                       dateText(conflict.remoteUpdatedAt)))
-                                .font(.caption).foregroundColor(.secondary)
+                            Text(conflict.displayName).bold()
+                            if let local = conflict.localUpdatedAt {
+                                Text(lm.tf("sync.conflict.local", dateText(local)))
+                                    .font(.caption).foregroundColor(.secondary)
+                            }
+                            if let remote = conflict.remoteUpdatedAt {
+                                Text(lm.tf("sync.conflict.remote", dateText(remote)))
+                                    .font(.caption).foregroundColor(.secondary)
+                            }
                             Picker("", selection: Binding(
-                                get: { conflictResolutions[conflict.id] ?? true },
+                                get: { conflictResolutions[conflict.id] ?? conflict.defaultKeepRemote },
                                 set: { conflictResolutions[conflict.id] = $0 })) {
                                 Text(lm.t("sync.conflict.keep.local")).tag(false)
                                 Text(lm.t("sync.conflict.keep.remote")).tag(true)
@@ -693,7 +866,7 @@ struct SettingsView: View {
     private func importTheme(from url: URL) {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url),
+        guard let data = try? Data(contentsOf: url), data.count <= 1024 * 1024,
               let palette = ThemeImportParser.parse(data: data,
                                                     fileName: url.lastPathComponent)
         else {
@@ -751,7 +924,7 @@ struct SettingsView: View {
             infoText = lm.tf("qr.imported",
                              host.name.isEmpty ? host.hostname : host.name)
         } catch {
-            alertText = error.localizedDescription
+            alertText = LocalizedErrorText.text(for: error)
         }
     }
 
@@ -770,7 +943,7 @@ struct SettingsView: View {
             } catch {
                 await MainActor.run {
                     checkingUpdate = false
-                    alertText = error.localizedDescription
+                    alertText = LocalizedErrorText.text(for: error)
                 }
             }
         }
@@ -789,8 +962,14 @@ struct SettingsView: View {
         let text = ExportImport.diagnostics(state: state, sessions: sessions)
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("freeshell-diagnostics.txt")
-        try? text.write(to: url, atomically: true, encoding: .utf8)
-        shareURL = url
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o600], ofItemAtPath: url.path)
+            shareURL = url
+        } catch {
+            alertText = LocalizedErrorText.text(for: error)
+        }
     }
 
     private var appVersionText: String {
@@ -808,10 +987,13 @@ struct SettingsView: View {
             downloadURL: "https://github.com/sngxpro3/Freeshell/releases/download/v\(version)/Freeshell.ipa",
             iconURL: "https://raw.githubusercontent.com/sngxpro3/Freeshell/main/docs/icon.png",
             website: "https://github.com/sngxpro3/Freeshell")
-        if let data = try? source.jsonData() {
+        do {
+            let data = try source.jsonData()
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("altstore-source.json")
-            try? data.write(to: url)
+            try data.write(to: url, options: [.atomic])
             shareURL = url
+        } catch {
+            alertText = LocalizedErrorText.text(for: error)
         }
     }
 }
@@ -880,7 +1062,7 @@ struct KnownHostsView: View {
         .navigationBarTitle(lm.t("knownhosts.title"), displayMode: .inline)
         .sheet(item: $shareURL) { url in ShareSheet(items: [url]) }
         .sheet(isPresented: $showImportPicker) {
-            DocumentPicker { url in
+            DocumentPicker(contentTypes: [.json, .text, .data]) { url in
                 showImportPicker = false
                 importKnownHosts(from: url)
             }
@@ -934,12 +1116,12 @@ struct KnownHostsView: View {
             try data.write(to: url)
             shareURL = url
         } catch {
-            alertText = error.localizedDescription
+            alertText = LocalizedErrorText.text(for: error)
         }
     }
 
     private func importKnownHosts(from url: URL) {
-        guard let data = try? Data(contentsOf: url) else {
+        guard let data = try? Data(contentsOf: url), data.count <= 2 * 1024 * 1024 else {
             alertText = lm.t("knownhosts.import.failed")
             return
         }
@@ -1112,7 +1294,7 @@ struct ConfigHistoryView: View {
                       do {
                           try ExportImport.restore(snapshot: snapshot, to: state)
                       } catch {
-                          errorText = error.localizedDescription
+                          errorText = LocalizedErrorText.text(for: error)
                       }
                   },
                   secondaryButton: .cancel(Text(lm.t("common.cancel"))))

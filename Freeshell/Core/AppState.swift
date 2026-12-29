@@ -187,11 +187,16 @@ final class AppState: ObservableObject {
     var pendingCommand: String?
     @Published var sftpFavorites: [String: [String]] = [:]
     @Published var configHistory: [ConfigSnapshot] = []
+    /// 最近一次落盘失败的本地化提示（设置页展示，成功保存后清除）。
+    @Published var lastSaveError: String?
+    /// 主数据损坏时已隔离备份的文件名（供设置页提示，不含路径）。
+    @Published var recoveredFromCorruption = false
 
     private var dataURL: URL {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         return dir.appendingPathComponent("freeshell-data.json")
     }
+    private var backupURL: URL { dataURL.appendingPathExtension("bak") }
 
     init() {
         load()
@@ -250,21 +255,43 @@ final class AppState: ObservableObject {
     }
 
     func load() {
-        guard let data = try? Data(contentsOf: dataURL),
-              let decoded = try? JSONDecoder().decode(AppData.self, from: data) else {
+        // 主文件 -> .bak 备份依次尝试；主文件存在但解码失败时先隔离
+        // 备份损坏原件（.corrupt-<时间戳>），绝不直接覆盖丢失现场。
+        let candidates = [dataURL, backupURL]
+        var sawExistingFile = false
+        for (index, url) in candidates.enumerated() {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+                continue
+            }
+            sawExistingFile = true
+            if let decoded = try? JSONDecoder().decode(AppData.self, from: data) {
+                if index > 0 { recoveredFromCorruption = true }
+                hosts = decoded.hosts
+                identities = decoded.identities
+                keys = decoded.keys
+                snippets = decoded.snippets
+                knownHosts = decoded.knownHosts
+                settings = decoded.settings
+                sftpFavorites = decoded.sftpFavorites
+                configHistory = decoded.configHistory
+                migrateHostThemesIfNeeded()
+                return
+            }
+            quarantineCorruptFile(at: url)
+            recoveredFromCorruption = true
+        }
+        if !sawExistingFile {
             // 全新安装没有旧数据需要迁移，直接标记，避免日后误迁显式选择。
             UserDefaults.standard.set(true, forKey: "freeshell.themeFollowGlobalMigrated.v1")
-            return
         }
-        hosts = decoded.hosts
-        identities = decoded.identities
-        keys = decoded.keys
-        snippets = decoded.snippets
-        knownHosts = decoded.knownHosts
-        settings = decoded.settings
-        sftpFavorites = decoded.sftpFavorites
-        configHistory = decoded.configHistory
-        migrateHostThemesIfNeeded()
+    }
+
+    private func quarantineCorruptFile(at url: URL) {
+        let stamp = Int(Date().timeIntervalSince1970)
+        let target = url.appendingPathExtension("corrupt-\(stamp)")
+        try? FileManager.default.moveItem(at: url, to: target)
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o600], ofItemAtPath: target.path)
     }
 
     /// 主题迁移（一次性）：旧版主机编辑强制把 themeID 写成 "midnight"，
@@ -282,14 +309,115 @@ final class AppState: ObservableObject {
         if changed { save() }
     }
 
-    func save() {
+    /// 原子落盘：写前把现有主文件复制为 .bak（主文件损坏时回退），
+    /// 文件权限 0600 + 首次解锁后保护（含主机地址与配置历史）。
+    /// 返回是否成功；失败记 lastSaveError 供 UI 明示，不静默吞。
+    @discardableResult
+    func save() -> Bool {
         let data = AppData(hosts: hosts, identities: identities, keys: keys,
                            snippets: snippets, knownHosts: knownHosts, settings: settings,
                            sftpFavorites: sftpFavorites, configHistory: configHistory)
-        guard let encoded = try? JSONEncoder().encode(data) else { return }
-        let tmp = dataURL.appendingPathExtension("tmp")
-        try? encoded.write(to: tmp, options: .atomic)
-        _ = try? FileManager.default.replaceItemAt(dataURL, withItemAt: tmp)
+        guard let encoded = try? JSONEncoder().encode(data) else {
+            lastSaveError = L10n.t("error.io_failure")
+            return false
+        }
+        do {
+            if FileManager.default.fileExists(atPath: dataURL.path) {
+                try? FileManager.default.removeItem(at: backupURL)
+                try? FileManager.default.copyItem(at: dataURL, to: backupURL)
+                protectFile(at: backupURL)
+            }
+            try encoded.write(to: dataURL, options: [.atomic])
+            protectFile(at: dataURL)
+            lastSaveError = nil
+            return true
+        } catch {
+            lastSaveError = LocalizedErrorText.text(for: error)
+            return false
+        }
+    }
+
+    private func protectFile(at url: URL) {
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o600,
+             .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: url.path)
+    }
+
+    // MARK: - 删除清理（引用 / 凭据 / 小组件一并清）
+
+    /// 删除主机：清密码与独占代理密码、其他主机的跳板引用、
+    /// SFTP 收藏、待办引用、生物识别宽限与小组件条目。
+    func deleteHost(id: UUID) {
+        guard let host = host(id: id) else { return }
+        hosts.removeAll { $0.id == id }
+        for index in hosts.indices where hosts[index].jumpHostID == id {
+            hosts[index].jumpHostID = nil
+            hosts[index].updatedAt = Date()
+        }
+        KeychainStore.shared.delete(KeychainStore.passwordAccount(hostID: id))
+        if let proxy = host.proxy,
+           !hosts.contains(where: { $0.proxy?.host == proxy.host
+               && $0.proxy?.port == proxy.port }) {
+            KeychainStore.shared.delete(KeychainStore.proxyPasswordAccount(
+                host: proxy.host, port: proxy.port))
+        }
+        sftpFavorites[id.uuidString] = nil
+        if pendingDeepLinkHostID == id { pendingDeepLinkHostID = nil }
+        BiometricGate.invalidate(hostID: id)
+        WidgetSnapshotStore().removeHosts(ids: [id])
+        save()
+    }
+
+    /// 删除密钥：清 Keychain 私钥/口令，并解除主机/身份引用
+    /// （引用方回退密码认证，避免悬空 keyID 连接时才报错）。
+    func deleteKey(id: UUID) {
+        keys.removeAll { $0.id == id }
+        KeychainStore.shared.delete(KeychainStore.privateKeyAccount(keyID: id))
+        KeychainStore.shared.delete(KeychainStore.keyPassphraseAccount(keyID: id))
+        for index in hosts.indices where hosts[index].keyID == id {
+            hosts[index].keyID = nil
+            if hosts[index].authKind == AuthKind.key.rawValue {
+                hosts[index].authKind = AuthKind.password.rawValue
+            }
+            hosts[index].updatedAt = Date()
+        }
+        for index in identities.indices where identities[index].keyID == id {
+            identities[index].keyID = nil
+            if identities[index].authKind == AuthKind.key.rawValue {
+                identities[index].authKind = AuthKind.password.rawValue
+            }
+        }
+        save()
+    }
+
+    /// 删除身份：清身份密码，引用主机回退密码认证。
+    func deleteIdentity(id: UUID) {
+        identities.removeAll { $0.id == id }
+        KeychainStore.shared.delete(
+            KeychainStore.identityPasswordAccount(identityID: id))
+        for index in hosts.indices where hosts[index].identityID == id {
+            hosts[index].identityID = nil
+            if hosts[index].authKind == AuthKind.identity.rawValue {
+                hosts[index].authKind = AuthKind.password.rawValue
+            }
+            hosts[index].updatedAt = Date()
+        }
+        save()
+    }
+
+    /// 跳板链校验：缺失/成环返回本地化错误文案，nil 表示可连接。
+    /// 连接入口（列表/批量/诊断/ping）统一先查，绝不静默直连。
+    func jumpChainError(for host: HostProfile) -> String? {
+        switch JumpChainResolver.resolve(host: host, hosts: hosts) {
+        case .success:
+            return nil
+        case .failure(.loop):
+            return L10n.t("error.jump.loop")
+        case .failure(.missingJumpHost):
+            return L10n.tf("error.jump.missing",
+                           host.name.isEmpty ? host.hostname : host.name)
+        }
     }
 
     // MARK: - 查询
@@ -333,5 +461,47 @@ final class AppState: ObservableObject {
             hosts[idx].lastConnectedAt = Date()
             save()
         }
+    }
+}
+
+/// 错误本地化统一入口：Kit 错误按 localizationKey 取三语文案，
+/// 系统错误只给类别文案（原始 localizedDescription 可能含地址/路径，
+/// 且语言随系统而非 App 内选择，不直接展示）。
+enum LocalizedErrorText {
+    static func text(for error: Error) -> String {
+        if let kitError = error as? FreeshellKitError {
+            if case .cryptoUnsupportedVersion(let version) = kitError {
+                return L10n.tf(kitError.localizationKey, version)
+            }
+            return L10n.t(kitError.localizationKey)
+        }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost:
+                return L10n.t("error.network.offline")
+            case .timedOut:
+                return L10n.t("error.network.timeout")
+            case .cannotFindHost, .dnsLookupFailed:
+                return L10n.t("error.network.dns")
+            case .userAuthenticationRequired, .userCancelledAuthentication:
+                return L10n.t("error.network.auth")
+            case .secureConnectionFailed, .serverCertificateUntrusted,
+                 .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
+                 .serverCertificateNotYetValid:
+                return L10n.t("error.network.tls")
+            default:
+                return L10n.t("error.network.generic")
+            }
+        }
+        if error is DecodingError {
+            return L10n.t("error.import.invalid")
+        }
+        if let localized = error as? LocalizedError,
+           let description = localized.errorDescription,
+           // FreeshellError 等 App 内错误文案已本地化且不含原始系统文本。
+           !(error is NSError) {
+            return description
+        }
+        return L10n.t("common.error")
     }
 }

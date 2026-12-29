@@ -279,12 +279,16 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
 
-/// 文件选择（iOS 14 兼容）。
+/// 文件选择（iOS 14 兼容）。调用方按用途传类型白名单
+/// （导入配置/主题/字体/JSON 各自限定），默认仅 data/text。
 struct DocumentPicker: UIViewControllerRepresentable {
+    var contentTypes: [UTType] = [.data, .text]
     var onPick: (URL) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .text], asCopy: true)
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: contentTypes.isEmpty ? [.data] : contentTypes,
+            asCopy: true)
         picker.delegate = context.coordinator
         picker.allowsMultipleSelection = false
         return picker
@@ -372,23 +376,68 @@ enum QRCode {
 }
 
 /// 二维码扫码（相机），扫到即回调并停止。
+/// 相机权限：未决定先请求；拒绝/受限时显示说明而非黑屏。
 struct QRScannerView: UIViewControllerRepresentable {
+    var deniedText: String = "Camera access is off. Allow it in Settings to scan QR codes."
     var onScan: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onScan: onScan) }
 
     func makeUIViewController(context: Context) -> UIViewController {
         let controller = UIViewController()
+        controller.view.backgroundColor = .black
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            startSession(in: controller, context: context)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { granted in
+                DispatchQueue.main.async {
+                    if granted {
+                        startSession(in: controller, context: context)
+                    } else {
+                        showDenied(in: controller)
+                    }
+                }
+            }
+        default:
+            showDenied(in: controller)
+        }
+        return controller
+    }
+
+    private func showDenied(in controller: UIViewController) {
+        let label = UILabel()
+        label.text = deniedText
+        label.textColor = .white
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        controller.view.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerYAnchor.constraint(equalTo: controller.view.centerYAnchor),
+            label.leadingAnchor.constraint(
+                equalTo: controller.view.leadingAnchor, constant: 24),
+            label.trailingAnchor.constraint(
+                equalTo: controller.view.trailingAnchor, constant: -24)
+        ])
+    }
+
+    private func startSession(in controller: UIViewController,
+                              context: Context) {
         let session = AVCaptureSession()
         context.coordinator.session = session
         guard let device = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else {
-            return controller
+            showDenied(in: controller)
+            return
         }
         session.addInput(input)
         let output = AVCaptureMetadataOutput()
-        guard session.canAddOutput(output) else { return controller }
+        guard session.canAddOutput(output) else {
+            showDenied(in: controller)
+            return
+        }
         session.addOutput(output)
         output.setMetadataObjectsDelegate(context.coordinator, queue: .main)
         output.metadataObjectTypes = [.qr]
@@ -398,7 +447,6 @@ struct QRScannerView: UIViewControllerRepresentable {
         context.coordinator.previewLayer = preview
         controller.view.layer.addSublayer(preview)
         DispatchQueue.global(qos: .userInitiated).async { session.startRunning() }
-        return controller
     }
 
     func updateUIViewController(_ controller: UIViewController, context: Context) {

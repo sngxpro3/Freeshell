@@ -23,25 +23,50 @@ public enum SharedSettings {
 
     public static let pendingHostIDKey = "freeshell.pendingHostID"
     public static let pendingCommandKey = "freeshell.pendingCommand"
+    /// 原子待办：hostID/command/createdAt 打包进单个键一次写入，
+    /// 避免两键先后写被另一进程读到半成品；带时间戳可过期。
+    public static let pendingActionKey = "freeshell.pendingAction.v2"
 
-    public static func setPendingAction(hostID: String, command: String?) {
-        defaults?.set(hostID, forKey: pendingHostIDKey)
-        if let command {
-            defaults?.set(command, forKey: pendingCommandKey)
-        } else {
-            defaults?.removeObject(forKey: pendingCommandKey)
-        }
+    private struct PendingPayload: Codable {
+        var hostID: String
+        var command: String?
+        var createdAt: TimeInterval
     }
 
-    /// 取出并清除待执行动作。
-    public static func consumePendingAction() -> (hostID: String, command: String?)? {
-        guard let hostID = defaults?.string(forKey: pendingHostIDKey) else {
-            return nil
+    public static func setPendingAction(hostID: String, command: String?,
+                                        now: Date = Date()) {
+        guard UUID(uuidString: hostID) != nil else { return }
+        let payload = PendingPayload(
+            hostID: hostID,
+            command: command.map { String($0.prefix(2000)) },
+            createdAt: now.timeIntervalSince1970)
+        if let data = try? JSONEncoder().encode(payload) {
+            defaults?.set(data, forKey: pendingActionKey)
         }
-        let command = defaults?.string(forKey: pendingCommandKey)
+        // 清除旧两键格式，避免旧通道残留被重复消费。
         defaults?.removeObject(forKey: pendingHostIDKey)
         defaults?.removeObject(forKey: pendingCommandKey)
-        return (hostID, command)
+    }
+
+    public static func clearPendingAction() {
+        defaults?.removeObject(forKey: pendingActionKey)
+        defaults?.removeObject(forKey: pendingHostIDKey)
+        defaults?.removeObject(forKey: pendingCommandKey)
+    }
+
+    /// 取出并清除待执行动作。过期（>10 分钟）或时间异常直接丢弃；
+    /// 旧格式无时间戳无法判新旧，同样丢弃不执行。
+    public static func consumePendingAction(now: Date = Date())
+        -> (hostID: String, command: String?)? {
+        let data = defaults?.data(forKey: pendingActionKey)
+        clearPendingAction()
+        guard let data,
+              let payload = try? JSONDecoder().decode(PendingPayload.self, from: data),
+              UUID(uuidString: payload.hostID) != nil,
+              !PendingActionPolicy.isExpired(
+                createdAt: Date(timeIntervalSince1970: payload.createdAt), now: now)
+        else { return nil }
+        return (payload.hostID, payload.command)
     }
 
     /// 有效语言代码：手动选择优先，其次系统偏好。

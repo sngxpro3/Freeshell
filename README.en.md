@@ -15,7 +15,7 @@ No account · No subscription · No tracking · Unlimited servers · iOS 14+
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**Current version v1.0.7 (8)** · Developer: 公众号少年歌行pro
+**Current version v1.0.8 (9)** · Developer: 公众号少年歌行pro
 
 📣 Telegram channel [@sngxpost](https://t.me/sngxpost) — releases and updates
 
@@ -223,6 +223,13 @@ A FinalShell-style server status panel on your phone:
 - [ ] v1.0.4: SFTP drag & drop (iOS 16+), highlighted editing, remote search; widget/Live Activity buttons (iOS 17+)
 
 ## 📝 Changelog
+
+### v1.0.8 (9) — 2026-12-29
+
+- Fix SFTP showing only one folder: Citadel `listDirectory` returns READDIR batches whose `components` hold every entry; the old code kept only the first entry per batch. All entries are now expanded and de-duplicated in both tree and list modes
+- The SFTP tree is always rooted at `/`, auto-expands to the current directory with highlight, and syncs expansion/scroll position on up/breadcrumb/favorite/OSC7 navigation
+
+- Full-code audit fixes (B01-B70): app-lock lockout/bypass guards, import credential allowlist, missing jump host errors, proxy handshake byte preservation, SFTP transfer integrity and resume validation, forwarding teardown, session generation guards, split-pane isolation, deep-link confirmation bound to host, non-loopback forward confirmation; settings apply immediately, live status refresh, monitor/widget freshness, slow PIN KDF with backoff, diagnostic redaction, import conflict handling, and surfaced failure messages
 
 ### v1.0.7 (8) — 2026-12-29
 

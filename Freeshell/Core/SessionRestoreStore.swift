@@ -22,9 +22,11 @@ enum SessionRestoreStore {
                 withIntermediateDirectories: true, attributes: nil)
             let data = try SessionRestorePolicy.encode(archive)
             try data.write(to: url, options: [.atomic])
-            // 回滚文本可能含命令输出：文件权限收紧为仅本用户可读写。
+            // 回滚文本可能含命令输出：0600 + 首次解锁后文件保护。
             try? FileManager.default.setAttributes(
-                [.posixPermissions: 0o600], ofItemAtPath: url.path)
+                [.posixPermissions: 0o600,
+                 .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                ofItemAtPath: url.path)
         } catch {
             // 保存失败不打扰用户：下一次触发（输出节流 / 进后台）会重试。
         }

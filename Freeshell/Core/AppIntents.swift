@@ -22,7 +22,10 @@ struct HostStatusIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let snapshot = WidgetSnapshotStore().load()
-        guard let snapshot, let first = snapshot.hosts.first else {
+        // 过期快照不冒充实时状态：无新鲜在线主机时明确报空/过期。
+        guard let snapshot,
+              let first = snapshot.hosts.first(where: { $0.effectiveOnline() })
+        else {
             return .result(dialog: IntentDialog(stringLiteral: L10n.t("intent.status.empty")))
         }
         let cpu = first.cpuPercent.map { String(format: "%.0f%%", $0) } ?? "--"

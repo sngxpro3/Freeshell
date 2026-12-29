@@ -15,7 +15,7 @@
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**目前版本 v1.0.7 (8)** · 開發者：公眾號少年歌行pro
+**目前版本 v1.0.8 (9)** · 開發者：公眾號少年歌行pro
 
 📣 Telegram 頻道 [@sngxpost](https://t.me/sngxpost) — 新版本與更新通知
 
@@ -223,6 +223,13 @@ FinalShell 式的伺服器狀態面板，移到手機上：
 - [ ] v1.0.4：SFTP 拖放（iOS 16+）、醒目提示編輯、遠端搜尋點一下定位；小工具/Live Activity 按鈕（iOS 17+）
 
 ## 📝 更新記錄
+
+### v1.0.8 (9) — 2026-12-29
+
+- 修復 SFTP 目錄只顯示一個資料夾：Citadel `listDirectory` 回傳 READDIR 批次、每批 `components` 為全部項目，舊程式只取每批第一項，現全部展開去重，樹狀與列表均顯示完整目錄
+- SFTP 樹永遠以根目錄 `/` 為根，開啟自動展開到目前目錄並反白；上箭頭/麵包屑/收藏/OSC7 導覽後展開與捲動定位同步，不殘留舊子樹
+
+- 全程式碼稽核修復（B01–B70）：應用鎖防鎖死/放行、匯入憑據白名單、跳板缺失報錯、代理握手不丟位元組、SFTP 傳輸完整性與續傳校驗、轉發關閉斷子連線、會話競態代次防護、分割畫面不串會話、深層連結確認綁定主機、非回環轉發需確認；設定/開關即時生效、狀態刷新、監控與小工具新鮮度、PIN 慢 KDF 與退避、診斷脫敏、匯入衝突與校驗、失敗提示補齊
 
 ### v1.0.7 (8) — 2026-12-29
 

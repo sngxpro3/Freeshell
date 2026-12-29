@@ -96,14 +96,14 @@ struct SnippetsView: View {
                 .environmentObject(state).environmentObject(lm)
             }
             .sheet(isPresented: $showImportFile) {
-                DocumentPicker { url in
+                DocumentPicker(contentTypes: [.json, .text]) { url in
                     showImportFile = false
                     importPackageFile(url)
                 }
             }
             .sheet(isPresented: $showImportScan) {
                 NavigationView {
-                    QRScannerView { payload in
+                    QRScannerView(deniedText: lm.t("qr.camera.denied")) { payload in
                         showImportScan = false
                         importPackageQRPayload(payload)
                     }
@@ -246,7 +246,7 @@ struct SnippetsView: View {
 
     /// 文件导入：JSON 片段包（或裸片段数组）→ 预览勾选。
     private func importPackageFile(_ url: URL) {
-        guard let data = try? Data(contentsOf: url) else {
+        guard let data = try? Data(contentsOf: url), data.count <= 2 * 1024 * 1024 else {
             packageAlertText = lm.t("snippets.package.import.invalid")
             return
         }
@@ -259,7 +259,8 @@ struct SnippetsView: View {
 
     /// 扫码导入：只认片段包二维码，主机二维码在此明确拒绝。
     private func importPackageQRPayload(_ payload: String) {
-        guard SnippetPackageCodec.isSnippetQRPayload(payload) else {
+        guard payload.count <= 16_384,
+              SnippetPackageCodec.isSnippetQRPayload(payload) else {
             packageAlertText = lm.t("snippets.package.scan.invalid")
             return
         }
@@ -298,6 +299,13 @@ struct SnippetsView: View {
         let targets = state.hosts.filter { batchHostIDs.contains($0.id) }
         Task {
             for host in targets {
+                if let jumpError = state.jumpChainError(for: host) {
+                    await MainActor.run {
+                        batchResults.append((host.name.isEmpty ? host.hostname : host.name,
+                                             jumpError))
+                    }
+                    continue
+                }
                 do {
                     let connection = try await SSHConnector.connect(host: host, state: state)
                     let output = try await connection.exec(command)
@@ -308,7 +316,7 @@ struct SnippetsView: View {
                 } catch {
                     await MainActor.run {
                         batchResults.append((host.name.isEmpty ? host.hostname : host.name,
-                                             error.localizedDescription))
+                                             LocalizedErrorText.text(for: error)))
                     }
                 }
             }
@@ -469,7 +477,7 @@ struct KeysView: View {
                     }
                 }
                 .navigationBarTitle(lm.t("keys.import"), displayMode: .inline)
-                .navigationBarItems(trailing: Button(lm.t("common.cancel")) { showImport = false })
+                .navigationBarItems(trailing: Button(lm.t("common.cancel")) { importPEM = ""; importPassphrase = ""; showImport = false })
             }
         }
         .sheet(isPresented: $showIdentityAdd) {
@@ -498,7 +506,7 @@ struct KeysView: View {
                     }
                 }
                 .navigationBarTitle(lm.t("identities.add"), displayMode: .inline)
-                .navigationBarItems(trailing: Button(lm.t("common.cancel")) { showIdentityAdd = false })
+                .navigationBarItems(trailing: Button(lm.t("common.cancel")) { identityPassword = ""; showIdentityAdd = false })
             }
         }
         .alert(isPresented: Binding(get: { alertText != nil },
@@ -514,8 +522,12 @@ struct KeysView: View {
         let profile = KeyProfile(name: name, kind: "ed25519",
                                  publicKey: generated.publicKeyLine,
                                  fingerprint: generated.fingerprint, createdAt: Date())
-        KeychainStore.shared.set(generated.privateKeyPEM,
+        guard KeychainStore.shared.set(generated.privateKeyPEM,
                                  for: KeychainStore.privateKeyAccount(keyID: profile.id))
+        else {
+            alertText = lm.t("settings.keychain.failed")
+            return
+        }
         state.keys.append(profile)
         state.save()
         generateName = ""
@@ -564,10 +576,14 @@ struct KeysView: View {
                                  kind: kind, publicKey: publicKey,
                                  fingerprint: publicKey.isEmpty ? "" : CredentialResolver.fingerprint(ofPublicKeyLine: publicKey),
                                  createdAt: Date())
-        KeychainStore.shared.set(pem, for: KeychainStore.privateKeyAccount(keyID: profile.id))
-        if !importPassphrase.isEmpty {
-            KeychainStore.shared.set(importPassphrase,
-                                     for: KeychainStore.keyPassphraseAccount(keyID: profile.id))
+        guard KeychainStore.shared.set(pem, for: KeychainStore.privateKeyAccount(keyID: profile.id)),
+              importPassphrase.isEmpty || KeychainStore.shared.set(
+                  importPassphrase,
+                  for: KeychainStore.keyPassphraseAccount(keyID: profile.id))
+        else {
+            alertText = lm.t("settings.keychain.failed")
+            importPEM = ""; importPassphrase = ""
+            return
         }
         state.keys.append(profile)
         state.save()
@@ -578,26 +594,25 @@ struct KeysView: View {
     private func saveIdentity() {
         let identity = IdentityProfile(name: identityName, username: identityUsername,
                                        authKind: identityAuthKind, keyID: identityKeyID)
-        if identityAuthKind == "password", !identityPassword.isEmpty {
-            KeychainStore.shared.set(identityPassword,
-                                     for: KeychainStore.identityPasswordAccount(identityID: identity.id))
+        if identityAuthKind == "password", !identityPassword.isEmpty,
+           !KeychainStore.shared.set(identityPassword,
+                                     for: KeychainStore.identityPasswordAccount(identityID: identity.id)) {
+            alertText = lm.t("settings.keychain.failed")
+            identityPassword = ""
+            return
         }
         state.identities.append(identity)
         state.save()
-        identityName = ""; identityPassword = ""
+        identityName = ""; identityPassword = ""; identityKeyID = nil
         showIdentityAdd = false
     }
 
     private func deleteKey(_ key: KeyProfile) {
-        KeychainStore.shared.delete(KeychainStore.privateKeyAccount(keyID: key.id))
-        KeychainStore.shared.delete(KeychainStore.keyPassphraseAccount(keyID: key.id))
-        state.keys.removeAll { $0.id == key.id }
-        state.save()
+        // 连同主机/身份引用一并清理（回退密码认证），不留悬空 keyID。
+        state.deleteKey(id: key.id)
     }
 
     private func deleteIdentity(_ identity: IdentityProfile) {
-        KeychainStore.shared.delete(KeychainStore.identityPasswordAccount(identityID: identity.id))
-        state.identities.removeAll { $0.id == identity.id }
-        state.save()
+        state.deleteIdentity(id: identity.id)
     }
 }

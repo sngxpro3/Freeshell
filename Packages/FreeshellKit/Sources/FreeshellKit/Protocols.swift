@@ -1,4 +1,6 @@
 import Foundation
+import CommonCrypto
+import Security
 
 // MARK: - 错误类型
 // 面向用户的文案不硬编码在 Kit 里：每个错误给出 localizationKey，
@@ -335,4 +337,345 @@ public protocol ForwardingService: AnyObject {
     func start(_ rule: ForwardRule, session: SSHSession) async throws
     func stop(ruleID: UUID) async
     func stopAll() async
+}
+
+// MARK: - 安全 / 同步 / 监控纯策略（可单测，不依赖 UI）
+
+/// 版本比较：营销版本优先，同版本再比 build 号（数字）。
+/// 候选可带 v 前缀与 +build 后缀（如 v1.0.8+9）；无法解析的段按 0。
+public enum VersionComparison {
+    public static func isNewer(candidate: String, than current: String,
+                               candidateBuild: String? = nil,
+                               currentBuild: String? = nil) -> Bool {
+        let a = parse(candidate), b = parse(current)
+        for i in 0..<max(a.parts.count, b.parts.count) {
+            let x = i < a.parts.count ? a.parts[i] : 0
+            let y = i < b.parts.count ? b.parts[i] : 0
+            if x != y { return x > y }
+        }
+        let ab = candidateBuild.flatMap { Int($0) } ?? a.build ?? 0
+        let bb = currentBuild.flatMap { Int($0) } ?? b.build ?? 0
+        return ab > bb
+    }
+    private static func parse(_ raw: String) -> (parts: [Int], build: Int?) {
+        var text = raw.trimmingCharacters(in: .whitespaces)
+        if text.hasPrefix("v") || text.hasPrefix("V") { text.removeFirst() }
+        var build: Int?
+        if let plus = text.firstIndex(of: "+") {
+            build = Int(text[text.index(after: plus)...])
+            text = String(text[..<plus])
+        }
+        if let dash = text.firstIndex(of: "-") { text = String(text[..<dash]) }
+        let parts = text.split(separator: ".").map { Int($0.filter { $0.isNumber }) ?? 0 }
+        return (parts.isEmpty ? [0] : parts, build)
+    }
+}
+
+/// 小组件/监控新鲜度：online 只是上次采样结论，过期必须显示离线/未知，
+/// 不能因 generatedAt 被其他主机刷新而永久在线。
+public enum WidgetFreshness {
+    public static let onlineStaleAfter: TimeInterval = 10 * 60
+    public static func isFresh(updatedAt: Date, now: Date = Date(),
+                               staleAfter: TimeInterval = onlineStaleAfter) -> Bool {
+        let age = now.timeIntervalSince(updatedAt)
+        return age >= -60 && age <= staleAfter
+    }
+    public static func effectiveOnline(_ host: WidgetHostSnapshot, now: Date = Date()) -> Bool {
+        host.online && isFresh(updatedAt: host.updatedAt, now: now)
+    }
+}
+
+public extension WidgetHostSnapshot {
+    func effectiveOnline(now: Date = Date()) -> Bool {
+        WidgetFreshness.effectiveOnline(self, now: now)
+    }
+    func isStale(now: Date = Date()) -> Bool {
+        !WidgetFreshness.isFresh(updatedAt: updatedAt, now: now)
+    }
+}
+
+/// 待执行动作过期策略（小组件/快捷指令 -> 主 App）。
+public enum PendingActionPolicy {
+    public static let maxAge: TimeInterval = 10 * 60
+    public static func isExpired(createdAt: Date, now: Date = Date(),
+                                 maxAge: TimeInterval = maxAge) -> Bool {
+        let age = now.timeIntervalSince(createdAt)
+        return age < -60 || age > maxAge
+    }
+}
+
+/// 诊断脱敏：原始错误/banner/路径不得进入可分享报告。
+public enum DiagnosticRedactor {
+    public static func redact(_ text: String, secrets: [String] = []) -> String {
+        var out = text
+        for secret in secrets where secret.count >= 4 {
+            out = out.replacingOccurrences(of: secret, with: "<redacted>")
+        }
+        let patterns: [(String, String)] = [
+            (#"(?i)(password|passwd|passphrase|token|secret|authorization)\s*[:=]\s*\S+"#, "$1=<redacted>"),
+            (#"(?i)basic\s+[A-Za-z0-9+/=]{8,}"#, "Basic <redacted>"),
+            (#"SHA256:[A-Za-z0-9+/=]{16,}"#, "SHA256:<redacted>"),
+            (#"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b"#, "<ip>"),
+            (#"\b[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}\b"#, "<ip>"),
+            (#"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#, "<email>"),
+            (#"\b[A-Za-z0-9_-]+@[A-Za-z0-9.-]+(?::\d+)?\b"#, "<user@host>"),
+            (#"https?://[^\s]+"#, "<url>"),
+            (#"/(?:Users|home|var|private|tmp)/[^\s:]+"#, "<path>"),
+            (#"\b[A-Za-z0-9+/]{40,}={0,2}\b"#, "<redacted>"),
+        ]
+        for (pattern, replacement) in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            out = regex.stringByReplacingMatches(
+                in: out, range: NSRange(out.startIndex..., in: out),
+                withTemplate: replacement)
+        }
+        return String(out.prefix(500))
+    }
+}
+
+/// 导入清洗：不可信来源（二维码/ssh_config/片段包外的主机包）剥离可执行
+/// 与悬空引用；加密备份保留功能字段但仍做范围钳制与白名单校验。
+public enum ImportValidation {
+    public static let maxHosts = 2000
+    public static let maxIdentities = 500
+    public static let maxKeys = 500
+    public static let maxSnippets = 2000
+    public static let maxKnownHosts = 5000
+    public static let maxForwardsPerHost = 100
+
+    private static func clamp(_ text: String, _ limit: Int) -> String {
+        String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit))
+    }
+    private static func validPort(_ port: Int, fallback: Int) -> Int {
+        (1...65535).contains(port) ? port : fallback
+    }
+
+    /// stripExecutable=true 时清掉启动命令/tmux/转发/跳板/身份/密钥引用与代理用户名，
+    /// 认证回退密码（凭据由接收方自行填写）。
+    public static func sanitizedHost(_ host: HostProfile,
+                                     stripExecutable: Bool) -> HostProfile {
+        var h = host
+        h.name = clamp(h.name, 200)
+        h.hostname = clamp(h.hostname, 255)
+        h.port = validPort(h.port, fallback: 22)
+        h.username = clamp(h.username, 128)
+        h.group = clamp(h.group, 100)
+        h.tags = Array(h.tags.prefix(50).map { clamp($0, 50) }.filter { !$0.isEmpty })
+        h.themeID = clamp(h.themeID, 100)
+        h.defaultDirectory = clamp(h.defaultDirectory, 1024)
+        h.fontSize = h.fontSize.isFinite ? min(max(h.fontSize, 0), 72) : 0
+        if !AuthKind.allCases.map({ $0.rawValue }).contains(h.authKind) {
+            h.authKind = AuthKind.password.rawValue
+        }
+        if var proxy = h.proxy {
+            if !ProxyKind.allCases.map({ $0.rawValue }).contains(proxy.kind) {
+                proxy.kind = ProxyKind.socks5.rawValue
+            }
+            proxy.host = clamp(proxy.host, 255)
+            proxy.port = validPort(proxy.port, fallback: 1080)
+            proxy.username = clamp(proxy.username, 128)
+            h.proxy = proxy.host.isEmpty ? nil : proxy
+        }
+        h.forwards = Array(h.forwards.prefix(maxForwardsPerHost)).map { rule in
+            var r = rule
+            if !ForwardKind.allCases.map({ $0.rawValue }).contains(r.kind) {
+                r.kind = ForwardKind.local.rawValue
+            }
+            r.bindHost = clamp(r.bindHost, 255)
+            r.bindPort = validPort(r.bindPort, fallback: 0)
+            r.targetHost = clamp(r.targetHost, 255)
+            r.targetPort = validPort(r.targetPort, fallback: 0)
+            return r
+        }
+        if stripExecutable {
+            h.startupCommand = ""
+            h.tmuxSession = ""
+            h.defaultDirectory = ""
+            h.forwards = []
+            h.jumpHostID = nil
+            h.identityID = nil
+            h.keyID = nil
+            h.authKind = AuthKind.password.rawValue
+            h.proxy?.username = ""
+            h.lastConnectedAt = nil
+        } else {
+            h.startupCommand = String(h.startupCommand.prefix(4096))
+            h.tmuxSession = clamp(h.tmuxSession, 128)
+        }
+        if h.jumpHostID == h.id { h.jumpHostID = nil }
+        return h
+    }
+
+    public static func sanitizedIdentity(_ identity: IdentityProfile) -> IdentityProfile {
+        var i = identity
+        i.name = clamp(i.name, 200)
+        i.username = clamp(i.username, 128)
+        if i.authKind != AuthKind.key.rawValue { i.authKind = AuthKind.password.rawValue }
+        if i.authKind == AuthKind.password.rawValue { i.keyID = nil }
+        return i
+    }
+
+    public static func sanitizedKey(_ key: KeyProfile) -> KeyProfile {
+        var k = key
+        k.name = clamp(k.name, 200)
+        if !KeyKind.allCases.map({ $0.rawValue }).contains(k.kind) {
+            k.kind = KeyKind.ed25519.rawValue
+        }
+        k.publicKey = String(k.publicKey.prefix(8192))
+        k.fingerprint = clamp(k.fingerprint, 200)
+        return k
+    }
+
+    public static func sanitizedSnippet(_ snippet: Snippet) -> Snippet {
+        var s = snippet
+        s.name = clamp(s.name, 200)
+        s.command = String(s.command.prefix(8192))
+        s.group = clamp(s.group, 100)
+        s.detail = clamp(s.detail, 500)
+        s.variables = Array(s.variables.prefix(50).map { clamp($0, 64) })
+        return s
+    }
+
+    /// secrets 账户白名单：只允许包内实体对应的已知前缀，
+    /// 绝不允许覆盖 PIN / WebDAV 密码等其他 Keychain 账户。
+    public static func isAllowedSecretAccount(_ account: String,
+                                              hostIDs: Set<UUID>,
+                                              identityIDs: Set<UUID>,
+                                              keyIDs: Set<UUID>,
+                                              proxyEndpoints: Set<String>) -> Bool {
+        func uuidSuffix(_ prefix: String) -> UUID? {
+            guard account.hasPrefix(prefix) else { return nil }
+            return UUID(uuidString: String(account.dropFirst(prefix.count)))
+        }
+        if let id = uuidSuffix("host-password-") { return hostIDs.contains(id) }
+        if let id = uuidSuffix("identity-password-") { return identityIDs.contains(id) }
+        if let id = uuidSuffix("private-key-") { return keyIDs.contains(id) }
+        if let id = uuidSuffix("key-passphrase-") { return keyIDs.contains(id) }
+        if account.hasPrefix("proxy-password-") {
+            return proxyEndpoints.contains(String(account.dropFirst("proxy-password-".count)))
+        }
+        return false
+    }
+}
+
+/// PIN 慢 KDF：PBKDF2-HMAC-SHA256 + 随机盐，记录格式 v2$迭代$盐$哈希。
+/// 旧版裸 SHA256 base64 记录仍可校验（校验成功后由调用方迁移重写）。
+public enum PinKDF {
+    public static let iterations = 210_000
+    public static func makeRecord(pin: String, iterations: Int = iterations) -> String? {
+        var salt = [UInt8](repeating: 0, count: 16)
+        guard SecRandomCopyBytes(kSecRandomDefault, salt.count, &salt) == errSecSuccess,
+              let hash = derive(pin: pin, salt: Data(salt), iterations: iterations)
+        else { return nil }
+        return "v2$\(iterations)$\(Data(salt).base64EncodedString())$\(hash.base64EncodedString())"
+    }
+    public static func isLegacyRecord(_ record: String) -> Bool {
+        !record.hasPrefix("v2$")
+    }
+    public static func verify(pin: String, record: String) -> Bool {
+        if record.hasPrefix("v2$") {
+            let parts = record.split(separator: "$", omittingEmptySubsequences: false)
+            guard parts.count == 4, let iter = Int(parts[1]),
+                  (10_000...2_000_000).contains(iter),
+                  let salt = Data(base64Encoded: String(parts[2])),
+                  let expected = Data(base64Encoded: String(parts[3])),
+                  let actual = derive(pin: pin, salt: salt, iterations: iter)
+            else { return false }
+            return constantTimeEqual(actual, expected)
+        }
+        // 旧记录：SHA256(pin) base64（仅兼容校验，成功后迁移）。
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        let bytes = Array(pin.utf8)
+        bytes.withUnsafeBufferPointer { buf in
+            _ = CC_SHA256(buf.baseAddress, CC_LONG(bytes.count), &digest)
+        }
+        guard let expected = Data(base64Encoded: record) else { return false }
+        return constantTimeEqual(Data(digest), expected)
+    }
+    /// 连续失败退避秒数：第 1-2 次不锁，之后指数增长，上限 15 分钟。
+    public static func backoffSeconds(failures: Int) -> TimeInterval {
+        guard failures >= 3 else { return 0 }
+        return min(pow(2.0, Double(failures - 3)) * 30, 15 * 60)
+    }
+    private static func derive(pin: String, salt: Data, iterations: Int) -> Data? {
+        var derived = [UInt8](repeating: 0, count: 32)
+        let status: Int32 = pin.withCString { pinPtr in
+            salt.withUnsafeBytes { raw in
+                CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), pinPtr, pin.utf8.count,
+                                     raw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                     salt.count,
+                                     CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+                                     UInt32(iterations), &derived, derived.count)
+            }
+        }
+        return status == kCCSuccess ? Data(derived) : nil
+    }
+    private static func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for i in a.indices { diff |= a[i] ^ b[i] }
+        return diff == 0
+    }
+}
+
+/// 跳板链解析：缺失/成环必须显式报错，绝不静默直连目标。
+public enum JumpChainError: Error, Equatable {
+    case missingJumpHost(UUID)
+    case loop
+}
+public enum JumpChainResolver {
+    /// 返回 outermost...target；无跳板时只有目标本身。
+    public static func resolve(host: HostProfile,
+                               hosts: [HostProfile]) -> Result<[HostProfile], JumpChainError> {
+        var chain = [host]
+        var visited: Set<UUID> = [host.id]
+        var cursor = host
+        while let jumpID = cursor.jumpHostID {
+            guard let jump = hosts.first(where: { $0.id == jumpID }) else {
+                return .failure(.missingJumpHost(jumpID))
+            }
+            if visited.contains(jump.id) { return .failure(.loop) }
+            visited.insert(jump.id)
+            chain.insert(jump, at: 0)
+            cursor = jump
+        }
+        return .success(chain)
+    }
+}
+
+/// Ping 目标：有跳板/代理时只能测最外层可达端点，不能直连内网目标误报。
+public enum PingTargetResolver {
+    public struct Target: Equatable {
+        public var host: String
+        public var port: Int
+        public var viaJump: Bool
+        public var viaProxy: Bool
+    }
+    public static func target(host: HostProfile, hosts: [HostProfile]) -> Target? {
+        guard case .success(let chain) = JumpChainResolver.resolve(host: host, hosts: hosts),
+              let outermost = chain.first else { return nil }
+        if let proxy = outermost.proxy, !proxy.host.isEmpty {
+            return Target(host: proxy.host, port: proxy.port,
+                          viaJump: chain.count > 1, viaProxy: true)
+        }
+        return Target(host: outermost.hostname, port: outermost.port,
+                      viaJump: chain.count > 1, viaProxy: false)
+    }
+}
+
+/// 监控有效间隔：与 MonitorService 实际调度一致，供 UI 明示。
+public enum MonitorTiming {
+    public static func effectiveInterval(base: Double, fullMode: Bool,
+                                         powerSaving: Bool) -> Double {
+        var interval = max(base.isFinite ? base : 2, 1)
+        if powerSaving { interval *= 3 }
+        if !fullMode { interval = max(interval, 5) }
+        return interval
+    }
+    public static func customEffectiveInterval(base: Double, powerSaving: Bool) -> Double {
+        max(base.isFinite ? base : 30, 10) * (powerSaving ? 3 : 1)
+    }
+    public static func staleAfter(effectiveInterval: Double) -> TimeInterval {
+        max(effectiveInterval * 3, 30)
+    }
 }

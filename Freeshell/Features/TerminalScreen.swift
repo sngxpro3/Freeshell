@@ -30,7 +30,7 @@ final class FreeshellTerminalView: TerminalView {
     /// canPerformAction 非 open 无法在应用模块覆写，自定义项（分享/SFTP）
     /// 塞不进去，故禁用内置长按手势、改由宿主弹菜单；无选区时菜单里
     /// 的「选择文本」再走 showStandardContextMenu 保留内置选词流程。
-    var onLongPress: ((CGPoint) -> Void)?
+    var onLongPress: ((FreeshellTerminalView, CGPoint) -> Void)?
     /// 粘贴入口拦截（编辑菜单/Cmd+V/长按菜单/符号行粘贴键统一经
     /// paste(_:) 进来）：宿主做粘贴保护判定后自行发送，不走
     /// SwiftTerm 自带 paste（其 bracketed 包裹与保护确认无法协调）。
@@ -95,7 +95,7 @@ final class FreeshellTerminalView: TerminalView {
         guard recognizer.state == .began else { return }
         _ = becomeFirstResponder()
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        onLongPress?(recognizer.location(in: self))
+        onLongPress?(self, recognizer.location(in: self))
     }
 
     override func layoutSubviews() {
@@ -309,6 +309,10 @@ final class SearchHighlightOverlayView: UIView {
 /// SwiftTerm 终端视图包装：输出喂入、输入回调、尺寸变化重算（折叠/横竖屏/分屏）。
 struct TerminalRepresentable: UIViewRepresentable {
     var session: TerminalSession
+    /// 窗格标识（分屏/多窗口区分同一会话的多个视图）与是否
+    /// 焦点窗格：只有焦点窗格抢第一响应者、驱动 PTY 尺寸。
+    var paneID: UUID
+    var isFocusedPane: Bool = true
     var theme: TerminalTheme
     var fontSize: Double
     var fontName: String = ""
@@ -326,7 +330,7 @@ struct TerminalRepresentable: UIViewRepresentable {
     var onSnippets: (() -> Void)?
     var onFontSizeDelta: ((Double) -> Void)?
     var onFontSizeReset: (() -> Void)?
-    var onLongPress: ((CGPoint) -> Void)?
+    var onLongPress: ((FreeshellTerminalView, CGPoint) -> Void)?
     /// 新输出到达（查找高亮防抖刷新用）。
     var onOutputActivity: (() -> Void)?
     /// OSC 8 file:// 链接 → 在 SFTP 打开该路径。
@@ -349,17 +353,52 @@ struct TerminalRepresentable: UIViewRepresentable {
         view.font = terminalFont(size: fontSize)
         view.inputAccessoryView = nil
         context.coordinator.terminalView = view
-        session.terminalView = view
+        context.coordinator.paneID = paneID
+        context.coordinator.isFocusedPane = isFocusedPane
+        session.registerPane(paneID: paneID, view: view,
+                             focused: isFocusedPane)
         subscribe(view: view, coordinator: context.coordinator)
         if !session.outputBuffer.isEmpty {
             view.feed(byteArray: ArraySlice(session.outputBuffer))
         }
         applyCursorStyle(to: view, coordinator: context.coordinator, force: true)
-        DispatchQueue.main.async { _ = view.becomeFirstResponder() }
+        if isFocusedPane {
+            DispatchQueue.main.async { [weak view] in
+                // 非焦点窗格/非 key 窗口不抢键盘。
+                guard let view, view.window?.isKeyWindow == true else { return }
+                _ = view.becomeFirstResponder()
+            }
+        }
         return view
     }
 
     func updateUIView(_ view: FreeshellTerminalView, context: Context) {
+        // SwiftUI 复用 representable 换了会话（分屏交换/列表复用）：
+        // Coordinator 必须重订阅新会话并清屏回放，否则输入发往
+        // 旧会话、输出仍是旧会话的。
+        if context.coordinator.session.id != session.id {
+            context.coordinator.session.removeOutputSubscriber(
+                context.coordinator.subscriberID)
+            context.coordinator.session.unregisterPane(
+                paneID: context.coordinator.paneID, view: view)
+            context.coordinator.session = session
+            context.coordinator.appliedTheme = nil
+            context.coordinator.appliedCursorKey = nil
+            view.clearSearchHighlights()
+            view.knownCols = 0
+            view.knownRows = 0
+            // RIS 全复位 + 清回滚，再回放新会话缓冲。
+            view.feed(byteArray: ArraySlice(Array("\u{1B}c\u{1B}[3J".utf8)))
+            if !session.outputBuffer.isEmpty {
+                view.feed(byteArray: ArraySlice(session.outputBuffer))
+            }
+            applyTheme(to: view, coordinator: context.coordinator, force: true)
+            applyCursorStyle(to: view, coordinator: context.coordinator,
+                             force: true)
+        }
+        context.coordinator.paneID = paneID
+        let focusChanged = context.coordinator.isFocusedPane != isFocusedPane
+        context.coordinator.isFocusedPane = isFocusedPane
         context.coordinator.onBroadcast = onBroadcast
         context.coordinator.onOpenFilePath = onOpenFilePath
         context.coordinator.onLinkFailed = onLinkFailed
@@ -372,10 +411,18 @@ struct TerminalRepresentable: UIViewRepresentable {
         if view.font.pointSize != font.pointSize || view.font.fontName != font.fontName {
             view.font = font
         }
-        // 多窗口同会话：terminalView 指向 key window 的视图，
-        // 非焦点窗口的 update 不抢占键盘条/查找目标。
-        if view.window?.isKeyWindow == true || session.terminalView == nil {
-            session.terminalView = view
+        // 焦点窗格登记为键盘条/查找目标；非焦点窗格不抢占。
+        session.registerPane(paneID: paneID, view: view,
+                             focused: isFocusedPane
+                                 && view.window?.isKeyWindow == true)
+        if focusChanged {
+            if isFocusedPane, view.window?.isKeyWindow == true {
+                DispatchQueue.main.async { [weak view] in
+                    _ = view?.becomeFirstResponder()
+                }
+            } else if !isFocusedPane, view.isFirstResponder {
+                view.resignFirstResponder()
+            }
         }
         subscribe(view: view, coordinator: context.coordinator)
     }
@@ -383,9 +430,10 @@ struct TerminalRepresentable: UIViewRepresentable {
     static func dismantleUIView(_ view: FreeshellTerminalView,
                                 coordinator: Coordinator) {
         coordinator.session.removeOutputSubscriber(coordinator.subscriberID)
-        if coordinator.session.terminalView === view {
-            coordinator.session.terminalView = nil
-        }
+        coordinator.session.unregisterPane(paneID: coordinator.paneID,
+                                           view: view)
+        view.onLongPress = nil
+        view.onPasteRequest = nil
     }
 
     private func wireKeyCommands(_ view: FreeshellTerminalView) {
@@ -462,8 +510,10 @@ struct TerminalRepresentable: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, TerminalViewDelegate {
-        let session: TerminalSession
+        var session: TerminalSession
         let subscriberID = UUID()
+        var paneID: UUID = UUID()
+        var isFocusedPane: Bool = true
         weak var terminalView: TerminalView?
         var onBroadcast: (([UInt8]) -> Void)?
         var onOpenFilePath: ((String) -> Void)?
@@ -477,7 +527,7 @@ struct TerminalRepresentable: UIViewRepresentable {
                 view.knownCols = newCols
                 view.knownRows = newRows
             }
-            session.resize(cols: newCols, rows: newRows)
+            session.resize(cols: newCols, rows: newRows, paneID: paneID)
         }
         func setTerminalTitle(source: TerminalView, title: String) {
             DispatchQueue.main.async { self.session.title = title }
@@ -561,13 +611,11 @@ enum KeyboardBarLayout {
         }
     }
 
-    /// 按用户顺序返回核心键 id：过滤未知 id、补齐缺失 id，保证全部可达。
+    /// 按用户顺序返回核心键 id：去重、过滤未知 id、补齐缺失 id，
+    /// 保证全部可达且每键只渲染一份。
     static func coreOrder(saved: [String]) -> [String] {
-        var result = saved.filter { defaultCoreOrder.contains($0) }
-        for id in defaultCoreOrder where !result.contains(id) {
-            result.append(id)
-        }
-        return result
+        TerminalKeyboardBarOrder.deduplicated(saved: saved,
+                                              defaultOrder: defaultCoreOrder)
     }
 }
 
@@ -607,11 +655,48 @@ struct TerminalDevicePrefs: Codable {
     }
 }
 
-/// 待确认粘贴（粘贴保护预览 sheet 的 item）。
+/// 屏幕常亮引用计数：多窗格/多窗口终端任一可见即常亮，
+/// 全部离开才恢复。旧实现每窗格 onDisappear 直接关常亮，
+/// 分屏关一侧会让另一侧也息屏。
+final class TerminalAwakeCounter {
+    static let shared = TerminalAwakeCounter()
+    private var count = 0
+    private let lock = NSLock()
+    func increment() {
+        lock.lock(); defer { lock.unlock() }
+        count += 1
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+    }
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        count = 0
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+    }
+    func decrement() {
+        lock.lock(); defer { lock.unlock() }
+        count = max(0, count - 1)
+        let shouldDisable = count > 0
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = shouldDisable
+        }
+    }
+}
+
+/// 待确认粘贴（粘贴保护预览 sheet 的 item）。绑定会话/主机
+/// 与创建时间：确认时校验仍是同一会话、未断开、未过期，
+/// 防止预览期间切会话/断线后把内容粘进别处。
 struct PendingPaste: Identifiable {
     let id = UUID()
     var text: String
     var assessment: PasteGuard.Assessment
+    var sessionID: UUID
+    var hostID: UUID
+    var createdAt: Date = Date()
+    var isExpired: Bool { Date().timeIntervalSince(createdAt) > 300 }
 }
 
 struct TerminalScreen: View {
@@ -624,6 +709,10 @@ struct TerminalScreen: View {
     var onOpenSFTP: (() -> Void)?
     /// 分屏非焦点窗格隐藏键盘条（项12），默认显示。
     var showsKeyboardBar: Bool = true
+    /// 窗格标识与焦点（分屏由 SessionsView 下发；单窗格默认
+    /// 以会话 id 为窗格 id 且为焦点）。
+    var paneID: UUID?
+    var isFocusedPane: Bool = true
 
     @State private var fontSize: Double = 13
     @State private var pinchBaseFont: Double?
@@ -656,12 +745,25 @@ struct TerminalScreen: View {
     // 粘贴保护预览 / 内联图片详情
     @State private var pendingPaste: PendingPaste?
     @State private var selectedImageEntry: TerminalImageEntry?
+    /// 字号初始化所属会话（复用视图换会话时重新初始化，
+    /// 同会话重复 onAppear 不冲掉捏合字号）。
+    @State private var fontInitializedSessionID: UUID?
+    /// 上次设置快照（开关即时生效的对比基准）。
+    @State private var lastSettings: AppSettings?
+    /// toast 代次（同文案连发不被上一条定时误清）。
+    @State private var toastGeneration: Int = 0
+    /// 本窗格是否已登记屏幕常亮（引用计数，见 AwakeCounter）。
+    @State private var awakeRegistered = false
+
+    /// 最新主机配置（编辑后立即生效，不用会话创建时快照）。
+    var liveHost: HostProfile {
+        state.host(id: session.host.id) ?? session.host
+    }
 
     var theme: TerminalTheme {
-        let liveHost = state.host(id: session.host.id) ?? session.host
-        return TerminalTheme.resolved(hostThemeID: liveHost.themeID,
-                                      globalThemeID: state.settings.defaultThemeID,
-                                      custom: state.settings.customThemes)
+        TerminalTheme.resolved(hostThemeID: liveHost.themeID,
+                               globalThemeID: state.settings.defaultThemeID,
+                               custom: state.settings.customThemes)
     }
 
     var body: some View {
@@ -675,7 +777,9 @@ struct TerminalScreen: View {
             }
             ZStack(alignment: .bottom) {
                 TerminalRepresentable(
-                    session: session, theme: theme, fontSize: fontSize,
+                    session: session, paneID: paneID ?? session.id,
+                    isFocusedPane: isFocusedPane,
+                    theme: theme, fontSize: fontSize,
                     fontName: state.settings.fontName,
                     cursorShape: state.settings.cursorShape,
                     cursorBlink: state.settings.cursorBlink,
@@ -688,7 +792,7 @@ struct TerminalScreen: View {
                         }
                     },
                     onNewWindow: { openInNewWindow() },
-                    onFind: { showFind = true },
+                    onFind: { presentExclusively { showFind = true } },
                     onOpenSettings: { sceneID in
                         var info: [String: Any] = [:]
                         if let sceneID { info["sceneID"] = sceneID }
@@ -697,16 +801,13 @@ struct TerminalScreen: View {
                             userInfo: info)
                     },
                     onToggleSplit: { toggleSplit() },
-                    onSnippets: { showSnippets = true },
+                    onSnippets: { presentExclusively { showSnippets = true } },
                     onFontSizeDelta: { delta in
                         fontSize = min(24, max(9, fontSize + delta))
                         saveFontSizeForHost()
                     },
-                    onFontSizeReset: {
-                        fontSize = state.settings.defaultFontSize
-                        saveFontSizeForHost()
-                    },
-                    onLongPress: { point in presentTermMenu(at: point) },
+                    onFontSizeReset: { resetFontSizeToDefault() },
+                    onLongPress: { view, point in presentTermMenu(view: view, at: point) },
                     onOutputActivity: { scheduleFindRefresh() },
                     onOpenFilePath: { path in openSFTPPath(path) },
                     onLinkFailed: { showToast(lm.t("term.link.failed")) },
@@ -750,17 +851,17 @@ struct TerminalScreen: View {
                 .cornerRadius(999)
             }
             .accessibilityLabel(lm.t("sftp.entry"))
-            Button(action: { showSnippets = true }) {
+            Button(action: { presentExclusively { showSnippets = true } }) {
                 Image(systemName: "list.bullet.rectangle")
             }
             Menu {
-                Button(action: { showFind = true }) {
+                Button(action: { presentExclusively { showFind = true } }) {
                     Label(lm.t("terminal.find"), systemImage: "magnifyingglass")
                 }
                 Button(action: copyLine) {
                     Label(lm.t("terminal.copyline"), systemImage: "doc.on.doc")
                 }
-                Button(action: { showFontSheet = true }) {
+                Button(action: { presentExclusively { showFontSheet = true } }) {
                     Label(lm.t("terminal.fontsize"), systemImage: "textformat.size")
                 }
                 Button(action: openMonitor) {
@@ -769,10 +870,10 @@ struct TerminalScreen: View {
                 Button(action: openSFTP) {
                     Label(lm.t("detail.files"), systemImage: "folder")
                 }
-                Button(action: { showDeployKey = true }) {
+                Button(action: { presentExclusively { showDeployKey = true } }) {
                     Label(lm.t("deploykey.title"), systemImage: "key")
                 }
-                Button(action: { showScrollbackShare = true }) {
+                Button(action: { presentExclusively { showScrollbackShare = true } }) {
                     Label(lm.t("terminal.scrollback.share"), systemImage: "square.and.arrow.up")
                 }
                 Button(action: newSessionSameHost) {
@@ -795,12 +896,18 @@ struct TerminalScreen: View {
                                 ? "terminal.split.open" : "terminal.split.close"),
                           systemImage: "rectangle.split.2x1")
                 }
-                Button(action: { sessions.broadcastEnabled.toggle() }) {
+                Button(action: {
+                    if sessions.broadcastEnabled {
+                        sessions.broadcastEnabled = false
+                    } else if sessions.broadcastTargetCount >= 2 {
+                        sessions.broadcastEnabled = true
+                    }
+                }) {
                     Label(lm.t(sessions.broadcastEnabled
                                 ? "terminal.broadcast.off" : "terminal.broadcast.on"),
                           systemImage: "antenna.radiowaves.left.and.right")
                 }
-                Button(action: { showShellIntegrationConfirm = true }) {
+                Button(action: { presentExclusively { showShellIntegrationConfirm = true } }) {
                     Label(lm.t("terminal.shellintegration"), systemImage: "terminal")
                 }
                 Button(action: { setCommandBarVisible(!showCommandBar) }) {
@@ -864,36 +971,102 @@ struct TerminalScreen: View {
             Alert(title: Text(lm.t("terminal.shellintegration.title")),
                   message: Text(lm.t("terminal.shellintegration.message")),
                   primaryButton: .default(Text(lm.t("terminal.shellintegration.install"))) {
+                      // 确认期间断开/切会话则不发送安装命令。
+                      guard session.state == .connected else {
+                          showToast(lm.t("terminal.input.dropped"))
+                          return
+                      }
                       sendInput(Array(ShellIntegration.installCommand.utf8))
                   },
                   secondaryButton: .cancel(Text(lm.t("common.cancel"))))
         }
         .sheet(isPresented: $showDeployKey) {
-            DeployKeyView(host: session.host)
+            DeployKeyView(host: liveHost)
                 .environmentObject(state).environmentObject(lm)
         }
         .onAppear {
             // 按机型恢复：字号（主机单独设过则以主机为准）与键盘条行数。
-            devicePrefs = TerminalDevicePrefs.load()
-            fontSize = session.host.fontSize > 0
-                ? session.host.fontSize
-                : (devicePrefs.fontSize ?? state.settings.defaultFontSize)
-            if let visible = devicePrefs.commandBarVisible {
-                showCommandBar = visible
-            } else if let keyboardHeight = devicePrefs.keyboardHeight {
-                // 首次：键盘较矮（大屏/横屏）时默认展开命令条。
-                showCommandBar = keyboardHeight < Double(UIScreen.main.bounds.height) * 0.42
+            // 同会话重复出现（弹窗返回等）不重置字号/键盘条状态。
+            if fontInitializedSessionID != session.id {
+                fontInitializedSessionID = session.id
+                devicePrefs = TerminalDevicePrefs.load()
+                fontSize = liveHost.fontSize > 0
+                    ? liveHost.fontSize
+                    : (devicePrefs.fontSize ?? state.settings.defaultFontSize)
+                if let visible = devicePrefs.commandBarVisible {
+                    showCommandBar = visible
+                } else if let keyboardHeight = devicePrefs.keyboardHeight {
+                    // 首次：键盘较矮（大屏/横屏）时默认展开命令条。
+                    showCommandBar = keyboardHeight < Double(UIScreen.main.bounds.height) * 0.42
+                }
+                showSymbolRow = devicePrefs.symbolRowVisible ?? true
+                recentSnippetIDs = UserDefaults.standard
+                    .stringArray(forKey: "freeshell.kbd.recentSnippetIDs") ?? []
             }
-            showSymbolRow = devicePrefs.symbolRowVisible ?? true
-            recentSnippetIDs = UserDefaults.standard
-                .stringArray(forKey: "freeshell.kbd.recentSnippetIDs") ?? []
-            if state.settings.keepScreenAwake {
-                UIApplication.shared.isIdleTimerDisabled = true
+            lastSettings = state.settings
+            updateAwakeRegistration()
+            // 焦点窗格出现时同步粘滞修饰到其终端视图。
+            if isFocusedPane {
+                session.terminalView?.controlModifier = ctrlActive
+                session.terminalView?.metaModifier = altActive
             }
         }
         .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
+            updateAwakeRegistration(forceOff: true)
             findRefreshWorkItem?.cancel()
+            findRefreshWorkItem = nil
+            // 离开终端页清粘滞修饰，回来不带意外 Ctrl/Alt。
+            setCtrl(false)
+            setAlt(false)
+        }
+        .onChange(of: session.id) { _ in
+            // 视图被复用到另一会话：清全部瞬态与弹窗。
+            fontInitializedSessionID = nil
+            dismissAllPresentations()
+            setCtrl(false)
+            setAlt(false)
+            findText = ""
+            findSummary = ""
+            showFind = false
+        }
+        .onChange(of: session.state) { newState in
+            if newState != .connected {
+                // 断开时关掉依赖连接的弹窗与粘滞修饰，
+                // 待确认粘贴/安装命令不留到重连后误发。
+                pendingPaste = nil
+                showShellIntegrationConfirm = false
+                setCtrl(false)
+                setAlt(false)
+            }
+        }
+        .onChange(of: state.settings) { newSettings in
+            // 开关即时生效：常亮、OSC/预测/MOTD/重连/Live
+            // Activity 经会话层应用；默认字号在未单独设字号时跟随。
+            let old = lastSettings
+            lastSettings = newSettings
+            sessions.applySettingsChange(state: state)
+            updateAwakeRegistration()
+            if old?.defaultFontSize != newSettings.defaultFontSize,
+               liveHost.fontSize <= 0, devicePrefs.fontSize == nil {
+                fontSize = newSettings.defaultFontSize
+            }
+        }
+        .onChange(of: liveHost.fontSize) { newSize in
+            // 主机字号在别处被编辑：立即跟随（清零则回退默认链）。
+            if newSize > 0 {
+                fontSize = newSize
+            } else if devicePrefs.fontSize == nil {
+                fontSize = state.settings.defaultFontSize
+            }
+        }
+        .onChange(of: isFocusedPane) { focused in
+            if focused {
+                session.terminalView?.controlModifier = ctrlActive
+                session.terminalView?.metaModifier = altActive
+            } else {
+                setCtrl(false)
+                setAlt(false)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(
             for: UIResponder.keyboardWillShowNotification)) { note in
@@ -907,11 +1080,51 @@ struct TerminalScreen: View {
         .onReceive(session.$lastNotice.compactMap { $0 }) { notice in
             showToast(notice.text)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .terminalViewControlModifierReset)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .terminalViewControlModifierReset)) { note in
+            // 只响应本窗格终端视图的重置，分屏另一侧不串扰。
+            if let view = note.object as? TerminalView,
+               view !== session.terminalView { return }
             ctrlActive = false
         }
-        .onReceive(NotificationCenter.default.publisher(for: .terminalViewMetaModifierReset)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .terminalViewMetaModifierReset)) { note in
+            if let view = note.object as? TerminalView,
+               view !== session.terminalView { return }
             altActive = false
+        }
+    }
+
+    /// 弹窗互斥（B43 终端弹窗）：iOS 14 同一视图多 sheet/alert
+    /// 同时置 true 只会弹一个且状态残留。打开任一前先关其余。
+    private func dismissAllPresentations() {
+        showSnippets = false
+        showBanner = false
+        showFontSheet = false
+        showMonitorSheet = false
+        showSFTPSheet = false
+        showDeployKey = false
+        showScrollbackShare = false
+        showShellIntegrationConfirm = false
+        showTermMenu = false
+        showSelectionShare = false
+        pendingPaste = nil
+        selectedImageEntry = nil
+    }
+
+    private func presentExclusively(_ present: () -> Void) {
+        dismissAllPresentations()
+        present()
+    }
+
+    /// 屏幕常亮引用计数登记：多窗格/多窗口任一终端可见且
+    /// 设置开启就常亮，全部离开才恢复系统息屏。
+    private func updateAwakeRegistration(forceOff: Bool = false) {
+        let shouldRegister = !forceOff && state.settings.keepScreenAwake
+        if shouldRegister, !awakeRegistered {
+            awakeRegistered = true
+            TerminalAwakeCounter.shared.increment()
+        } else if !shouldRegister, awakeRegistered {
+            awakeRegistered = false
+            TerminalAwakeCounter.shared.decrement()
         }
     }
 
@@ -978,7 +1191,14 @@ struct TerminalScreen: View {
                     .font(.caption2).foregroundColor(.accentColor)
             }
             if let pending = session.pendingHostKey {
-                // 会话层指纹确认：首次连接核对指纹；指纹变更强警告。确认后写入已知主机并重连。
+                // 会话层指纹确认：明示目标主机名与端点，过期不可信任。
+                Text("\(liveHost.name.isEmpty ? pending.hostname : liveHost.name) · \(pending.hostname):\(pending.port)")
+                    .font(.caption.bold())
+                    .foregroundColor(pending.changed ? .red : .orange)
+                if pending.isExpired {
+                    Text(lm.t("hostkey.expired"))
+                        .font(.caption2).foregroundColor(.red)
+                }
                 Text(pending.changed
                            ? lm.tf("hostkey.changed.compare", pending.hostname,
                                    pending.expectedFingerprint ?? "-", pending.fingerprint)
@@ -991,7 +1211,7 @@ struct TerminalScreen: View {
                     Task { try? await session.trustPendingHostKey(state: state) }
                 }
                 .font(.caption.bold())
-                .disabled(session.state == .connecting)
+                .disabled(session.state == .connecting || pending.isExpired)
             }
         }
         .padding(.horizontal, 12)
@@ -1028,7 +1248,7 @@ struct TerminalScreen: View {
     }
 
     private var bannerBar: some View {
-        Button(action: { showBanner = true }) {
+        Button(action: { presentExclusively { showBanner = true } }) {
             HStack(spacing: 6) {
                 Image(systemName: "text.alignleft")
                 Text(lm.t("terminal.banner.collapsed"))
@@ -1187,13 +1407,27 @@ struct TerminalScreen: View {
         devicePrefs.save()
     }
 
+    /// 字号重置为全局默认：清掉主机单独字号与本机偏好，
+    /// 之后改全局默认字号本终端立即跟随（旧实现把默认值
+    /// 写成主机字号，之后改默认永不生效）。
+    private func resetFontSizeToDefault() {
+        fontSize = state.settings.defaultFontSize
+        if let idx = state.hosts.firstIndex(where: { $0.id == session.host.id }),
+           state.hosts[idx].fontSize != 0 {
+            state.hosts[idx].fontSize = 0
+            state.save()
+        }
+        devicePrefs.fontSize = nil
+        devicePrefs.save()
+    }
+
     // MARK: - 终端内入口
 
     private func openMonitor() {
         if let onOpenMonitor {
             onOpenMonitor()
         } else {
-            showMonitorSheet = true
+            presentExclusively { showMonitorSheet = true }
         }
     }
 
@@ -1202,7 +1436,7 @@ struct TerminalScreen: View {
         if let onOpenSFTP {
             onOpenSFTP()
         } else {
-            showSFTPSheet = true
+            presentExclusively { showSFTPSheet = true }
         }
     }
 
@@ -1215,20 +1449,22 @@ struct TerminalScreen: View {
             onOpenSFTP()
         } else {
             sftpInitialPath = path
-            showSFTPSheet = true
+            presentExclusively { showSFTPSheet = true }
         }
     }
 
     // MARK: - 长按菜单（复制/粘贴/分享/在 SFTP 打开）
 
-    private func presentTermMenu(at point: CGPoint) {
+    private func presentTermMenu(view: FreeshellTerminalView,
+                                 at point: CGPoint) {
         termMenuPoint = point
-        if let view = session.terminalView, view.hasActiveSelection {
+        // 选区取自实际长按的窗格视图，不取焦点窗格的。
+        if view.hasActiveSelection {
             termMenuSelection = view.selection.getSelectedText()
         } else {
             termMenuSelection = ""
         }
-        showTermMenu = true
+        presentExclusively { showTermMenu = true }
     }
 
     private var termMenuSheet: ActionSheet {
@@ -1240,7 +1476,7 @@ struct TerminalScreen: View {
                 showToast(lm.t("terminal.copied"))
             })
             buttons.append(.default(Text(lm.t("term.menu.share"))) {
-                showSelectionShare = true
+                presentExclusively { showSelectionShare = true }
             })
             if let target = Self.sftpTarget(selectedText: selection,
                                              cwd: session.currentDirectory) {
@@ -1353,8 +1589,10 @@ struct TerminalScreen: View {
 
     private func showToast(_ text: String) {
         toastText = text
+        toastGeneration += 1
+        let generation = toastGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-            if toastText == text { toastText = nil }
+            if toastGeneration == generation { toastText = nil }
         }
     }
 
@@ -1367,10 +1605,18 @@ struct TerminalScreen: View {
             showToast(lm.t("paste.empty"))
             return
         }
-        let assessment = PasteGuard.assess(text)
+        let bracketed = state.settings.bracketedPasteEnabled
+            && session.bracketedPasteActive
+        let assessment = PasteGuard.assess(
+            text, bracketedPasteActive: bracketed)
         if state.settings.pasteProtectionEnabled,
            assessment.requiresConfirmation {
-            pendingPaste = PendingPaste(text: text, assessment: assessment)
+            presentExclusively {
+                pendingPaste = PendingPaste(text: text,
+                                            assessment: assessment,
+                                            sessionID: session.id,
+                                            hostID: session.host.id)
+            }
         } else {
             performPaste(text)
         }
@@ -1396,6 +1642,8 @@ struct TerminalScreen: View {
                          patterns.joined(separator: ", "))
         case .controlCharacters:
             return lm.t("paste.confirm.control")
+        case .tabCharacters:
+            return lm.t("paste.confirm.tab")
         case .veryLarge(let characterCount):
             return lm.tf("paste.confirm.large", characterCount)
         }
@@ -1428,6 +1676,8 @@ struct TerminalScreen: View {
                                pending.text.count))
                         .font(.caption).foregroundColor(.secondary)
                 }
+                Text("\(liveHost.name.isEmpty ? liveHost.hostname : liveHost.name) · \(liveHost.hostname):\(liveHost.port)")
+                    .font(.caption.bold()).foregroundColor(.secondary)
                 Text(lm.t(bracketed
                           ? "paste.confirm.bracketed.note"
                           : "paste.confirm.raw.note"))
@@ -1441,6 +1691,14 @@ struct TerminalScreen: View {
                     Button(action: {
                         let text = pending.text
                         pendingPaste = nil
+                        // 绑定校验：预览期间切会话/断开/过期不粘贴。
+                        guard pending.sessionID == session.id,
+                              pending.hostID == session.host.id,
+                              !pending.isExpired,
+                              session.state == .connected else {
+                            showToast(lm.t("pending.action.expired"))
+                            return
+                        }
                         session.terminalView?.becomeFirstResponder()
                         performPaste(text)
                     }) {
@@ -1468,7 +1726,7 @@ struct TerminalScreen: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(session.inlineImages) { entry in
-                        Button(action: { selectedImageEntry = entry }) {
+                        Button(action: { presentExclusively { selectedImageEntry = entry } }) {
                             inlineImageThumbnail(entry)
                         }
                         .buttonStyle(PlainButtonStyle())
@@ -1491,8 +1749,8 @@ struct TerminalScreen: View {
     @ViewBuilder
     private func inlineImageThumbnail(_ entry: TerminalImageEntry) -> some View {
         VStack(spacing: 2) {
-            if let data = entry.imageData,
-               let thumbnail = InlineImageThumbnail.make(data: data) {
+            if entry.imageData != nil,
+               let thumbnail = InlineImageThumbnail.make(entry: entry) {
                 Image(uiImage: thumbnail)
                     .resizable()
                     .aspectRatio(contentMode: entry.preserveAspectRatio
@@ -1733,18 +1991,13 @@ struct TerminalScreen: View {
     }
 
     private func sendModified(_ bytes: [UInt8]) {
-        var out = bytes
-        if ctrlActive, out.count == 1 {
-            let byte = out[0]
-            if byte >= 0x61 && byte <= 0x7a { out = [byte - 0x60] }
-            else if byte >= 0x41 && byte <= 0x5a { out = [byte - 0x40] }
-            setCtrl(false)
-        }
-        if altActive {
-            out = [0x1b] + out
-            setAlt(false)
-        }
-        sendInput(out)
+        // Ctrl+方向/Home/End/PgUp/符号等完整变换见
+        // TerminalInputModifiers；只有真正消费了才清粘滞。
+        let result = TerminalInputModifiers.transform(
+            bytes, ctrl: ctrlActive, alt: altActive)
+        if result.consumedCtrl { setCtrl(false) }
+        if result.consumedAlt { setAlt(false) }
+        sendInput(result.bytes)
     }
 
     /// 统一输入入口：经 TerminalView.send 触发 SwiftTerm 立即显示窗口
@@ -1767,8 +2020,11 @@ struct TerminalScreen: View {
     }
 
     private func newSessionSameHost() {
-        let host = state.host(id: session.host.id) ?? session.host
-        Task { _ = try? await sessions.openSession(host: host, state: state) }
+        let host = liveHost
+        Task {
+            _ = try? await sessions.openSession(host: host, state: state,
+                                                allowDuplicate: true)
+        }
     }
 
     /// 分屏开关：选另一个已连接会话并排显示；没有第二个会话时先新建同主机会话。
@@ -1781,10 +2037,11 @@ struct TerminalScreen: View {
             sessions.splitSessionID = other.id
             sessions.activeSessionID = session.id
         } else {
-            let host = state.host(id: session.host.id) ?? session.host
+            let host = liveHost
             Task {
                 if let created = try? await sessions.openSession(
-                    host: host, state: state, activate: false) {
+                    host: host, state: state, activate: false,
+                    allowDuplicate: true) {
                     await MainActor.run {
                         sessions.splitSessionID = created.id
                         sessions.activeSessionID = session.id
@@ -1858,6 +2115,7 @@ struct PressDownKey<Content: View>: View {
                     }
                     .onEnded { _ in pressed = false }
             )
+            .onDisappear { pressed = false }
     }
 }
 
@@ -1906,10 +2164,27 @@ struct ScrollableKeyBar: UIViewRepresentable {
         context.coordinator.rebuild(items: items)
     }
 
+    static func dismantleUIView(_ scrollView: UIScrollView,
+                                coordinator: Coordinator) {
+        coordinator.teardown()
+    }
+
     final class Coordinator: NSObject {
         weak var stack: UIStackView?
         private var actions: [() -> Void] = []
         private var titles: [String] = []
+
+        func teardown() {
+            actions = []
+            titles = []
+            if let stack {
+                for view in stack.arrangedSubviews {
+                    stack.removeArrangedSubview(view)
+                    view.removeFromSuperview()
+                }
+            }
+            stack = nil
+        }
 
         func rebuild(items: [Item]) {
             guard let stack else { return }
@@ -2040,11 +2315,14 @@ struct ScrollPressKey<Content: View>: View {
 }
 
 /// 长按连发按键（方向键）：按下先发一次，停顿后连发，松开停止。
+/// Timer 必须在松开/手势取消/视图消失（分屏切焦点、关键盘条、
+/// 关会话）时全部失效，否则连发会脱离手指一直发方向键。
 struct RepeatKeyButton: View {
     var label: String
     var action: () -> Void
     @State private var timer: Timer?
     @State private var pressed = false
+    @State private var pressGeneration: Int = 0
 
     var body: some View {
         Text(label)
@@ -2060,20 +2338,32 @@ struct RepeatKeyButton: View {
                     .onChanged { _ in
                         guard !pressed else { return }
                         pressed = true
+                        pressGeneration += 1
+                        let generation = pressGeneration
                         action()
-                        let start = Timer.scheduledTimer(withTimeInterval: 0.42, repeats: false) { _ in
-                            timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { _ in
+                        timer?.invalidate()
+                        timer = Timer.scheduledTimer(
+                            withTimeInterval: 0.42, repeats: false) { _ in
+                            guard generation == pressGeneration, pressed
+                            else { return }
+                            timer = Timer.scheduledTimer(
+                                withTimeInterval: 0.08, repeats: true) { _ in
+                                guard generation == pressGeneration, pressed
+                                else { return }
                                 action()
                             }
                         }
-                        timer = start
                     }
-                    .onEnded { _ in
-                        pressed = false
-                        timer?.invalidate()
-                        timer = nil
-                    }
+                    .onEnded { _ in stopRepeating() }
             )
+            .onDisappear { stopRepeating() }
+    }
+
+    private func stopRepeating() {
+        pressed = false
+        pressGeneration += 1
+        timer?.invalidate()
+        timer = nil
     }
 }
 
@@ -2084,6 +2374,9 @@ struct SessionMonitorSheet: View {
     @ObservedObject var session: TerminalSession
     @StateObject private var monitor = MonitorService()
     @Environment(\.presentationMode) private var presentationMode
+    /// 已绑定的连接代次：重连后重新绑定新连接，断开即停采样，
+    /// 不对着已死连接继续 exec。
+    @State private var attachedGeneration: Int?
 
     var body: some View {
         NavigationView {
@@ -2093,13 +2386,32 @@ struct SessionMonitorSheet: View {
                     presentationMode.wrappedValue.dismiss()
                 })
         }
-        .onAppear {
-            monitor.fullMode = true
-            if let connection = session.connection {
-                monitor.start(connection: connection, host: session.host, state: state)
-            }
+        .onAppear { refreshAttachment() }
+        .onChange(of: session.connectionGeneration) { _ in
+            refreshAttachment()
         }
-        .onDisappear { monitor.stop() }
+        .onChange(of: session.state) { _ in refreshAttachment() }
+        .onDisappear {
+            monitor.stop()
+            attachedGeneration = nil
+        }
+    }
+
+    private func refreshAttachment() {
+        monitor.fullMode = true
+        guard session.state == .connected,
+              let connection = session.connection else {
+            monitor.stop()
+            attachedGeneration = nil
+            return
+        }
+        guard attachedGeneration != session.connectionGeneration else {
+            return
+        }
+        attachedGeneration = session.connectionGeneration
+        let host = state.host(id: session.host.id) ?? session.host
+        monitor.start(connection: connection, host: host, state: state,
+                      explicit: true)
     }
 }
 
@@ -2112,6 +2424,7 @@ struct SessionSFTPSheet: View {
     var initialPath: String?
     @StateObject private var sftp = SFTPService()
     @Environment(\.presentationMode) private var presentationMode
+    @State private var attachedGeneration: Int?
 
     var body: some View {
         NavigationView {
@@ -2122,13 +2435,23 @@ struct SessionSFTPSheet: View {
                     presentationMode.wrappedValue.dismiss()
                 })
         }
-        .onAppear {
-            if let connection = session.connection {
-                Task {
-                    await sftp.attach(connection: connection,
-                                      initialPath: initialPath ?? session.currentDirectory)
-                }
-            }
+        .onAppear { refreshAttachment() }
+        .onChange(of: session.connectionGeneration) { _ in
+            refreshAttachment()
+        }
+        .onDisappear { attachedGeneration = nil }
+    }
+
+    private func refreshAttachment() {
+        guard session.state == .connected,
+              let connection = session.connection,
+              attachedGeneration != session.connectionGeneration else {
+            return
+        }
+        attachedGeneration = session.connectionGeneration
+        Task {
+            await sftp.attach(connection: connection,
+                              initialPath: initialPath ?? session.currentDirectory)
         }
     }
 }
@@ -2145,22 +2468,66 @@ extension View {
     }
 }
 
-/// 内联图片缩略图：ImageIO 降采样解码，避免条目渲染时全尺寸
-/// 解码数 MB 图片卡顿/爆内存。
+/// 内联图片缩略图：ImageIO 降采样解码 + NSCache 缓存。
+/// 旧实现每次 SwiftUI 渲染都重新解码（图片条滚动/状态刷新
+/// 反复解码数 MB 图片卡顿）；缓存键含条目 id 与目标尺寸，
+/// 成本按像素字节计，内存压力时系统自动淘汰。
 enum InlineImageThumbnail {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        cache.countLimit = 64
+        return cache
+    }()
+
     static func make(data: Data, maxPixelSize: Int = 160) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil)
-        else { return UIImage(data: data) }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-        ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(
-            source, 0, options as CFDictionary) else {
-            return UIImage(data: data)
+        make(data: data, cacheKey: nil, maxPixelSize: maxPixelSize)
+    }
+
+    static func make(entry: TerminalImageEntry,
+                     maxPixelSize: Int = 160) -> UIImage? {
+        guard let data = entry.imageData else { return nil }
+        return make(data: data,
+                    cacheKey: "\(entry.id.uuidString)-\(data.count)-\(maxPixelSize)",
+                    maxPixelSize: maxPixelSize)
+    }
+
+    private static func make(data: Data, cacheKey: String?,
+                             maxPixelSize: Int) -> UIImage? {
+        if let cacheKey,
+           let cached = cache.object(forKey: cacheKey as NSString) {
+            return cached
         }
-        return UIImage(cgImage: cgImage)
+        let image: UIImage?
+        if let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+            ]
+            if let cgImage = CGImageSourceCreateThumbnailAtIndex(
+                source, 0, options as CFDictionary) {
+                image = UIImage(cgImage: cgImage)
+            } else {
+                image = UIImage(data: data)
+            }
+        } else {
+            image = UIImage(data: data)
+        }
+        if let cacheKey, let image {
+            let cost = Int(image.size.width * image.size.height
+                           * image.scale * image.scale * 4)
+            cache.setObject(image, forKey: cacheKey as NSString,
+                            cost: max(cost, 1))
+        }
+        return image
+    }
+
+    static func evict(entryID: UUID) {
+        // 键含尺寸后缀，无法按前缀枚举 NSCache；条目移除后
+        // 缓存靠成本上限自然淘汰，这里只清全部以便立即释放。
+        _ = entryID
+        cache.removeAllObjects()
     }
 
     /// 按魔数猜扩展名（分享落临时文件用）。
@@ -2210,7 +2577,9 @@ struct InlineImageDetailView: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 14) {
-                if let data = entry.imageData, let image = UIImage(data: data) {
+                if let data = entry.imageData,
+           let image = InlineImageThumbnail.make(entry: entry,
+                                                 maxPixelSize: 2048) {
                     ScrollView([.vertical, .horizontal], showsIndicators: false) {
                         Image(uiImage: image)
                             .resizable()
@@ -2231,7 +2600,10 @@ struct InlineImageDetailView: View {
                             .font(.caption).foregroundColor(.secondary)
                     }
                     HStack(spacing: 12) {
-                        Button(action: { saveToPhotos(image) }) {
+                        Button(action: {
+                            // 保存用原图（点按时才解码），展示用缓存降采样图。
+                            saveToPhotos(UIImage(data: data) ?? image)
+                        }) {
                             Label(lm.t("image.save"),
                                   systemImage: "square.and.arrow.down")
                         }

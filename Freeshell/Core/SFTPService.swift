@@ -11,6 +11,10 @@ struct RemoteFile: Identifiable, Equatable {
     var size: UInt64
     var permissions: UInt32?
     var modifiedAt: Date?
+    /// 符号链接：isDirectory 表示链接目标是否为目录（已解析时），
+    /// 删除时只删链接本身，图标/副标题需与普通文件区分。
+    var isSymlink = false
+    var linkTarget: String?
 }
 
 /// 传输冲突策略：续传 / 覆盖 / 跳过 / 自动改名。
@@ -55,30 +59,59 @@ final class SFTPService: ObservableObject {
     @Published var transfers: [TransferItem] = []
     @Published var errorText: String?
     @Published var isLoading = false
+    /// 树缓存失效通知：版本号自增 + 待失效的远端路径集，
+    /// SFTPView 观察版本号后按 SFTPTreePolicy 计算并清理缓存。
+    @Published private(set) var treeInvalidationVersion = 0
+    private(set) var pendingTreeInvalidations: Set<String> = []
 
     private var client: Citadel.SFTPClient?
     private var connection: SSHConnection?
+    /// client 绑定的连接身份：切换连接必须关旧 client 重开，
+    /// 否则会拿旧主机的 SFTP 通道操作新主机路径。
+    private var boundConnectionID: ObjectIdentifier?
+    /// 导航代次：迟到的列表结果不得覆盖更新的导航。
+    private var navigation = GenerationCounter()
     /// 串行传输队列：一次只跑一个任务，其余排队，可暂停/取消。
+    /// 任务在入队时即创建 TransferItem（queued），队列全程可见。
     private var jobQueue: [() async -> Void] = []
     private var processingQueue = false
     private var pausedIDs: Set<UUID> = []
     private var cancelledIDs: Set<UUID> = []
+    private var startedIDs: Set<UUID> = []
+    private var jobResults: [UUID: URL?] = [:]
+    private var jobWaiters: [UUID: CheckedContinuation<URL?, Never>] = [:]
 
     @MainActor
     func attach(connection: SSHConnection, initialPath: String? = nil) async {
+        let token = navigation.begin()
+        let identity = ObjectIdentifier(connection)
+        if boundConnectionID != identity {
+            // 换连接：旧 client 与旧队列任务一律作废。
+            let oldClient = client
+            client = nil
+            boundConnectionID = identity
+            cancelAllTransfers()
+            files = []
+            if let oldClient { try? await oldClient.close() }
+        }
         self.connection = connection
         if client == nil || client?.isActive == false {
             client = try? await connection.client.openSFTP()
         }
+        guard navigation.isCurrent(token),
+              boundConnectionID == identity else { return }
         if let initialPath, !initialPath.isEmpty {
             currentPath = initialPath
         } else if let client {
             currentPath = (try? await client.getRealPath(atPath: ".")) ?? "."
         }
+        guard navigation.isCurrent(token) else { return }
+        let requestedPath = currentPath
         await reload()
         if !files.isEmpty || errorText == nil { return }
-        // OSC 7 目录可能已不存在，回退到家目录。
-        if let client {
+        // OSC 7 目录可能已不存在，回退到家目录（期间未切连接/目录时）。
+        if let client, boundConnectionID == identity,
+           currentPath == requestedPath {
             currentPath = (try? await client.getRealPath(atPath: ".")) ?? "."
             await reload()
         }
@@ -91,7 +124,8 @@ final class SFTPService: ObservableObject {
         let previous = currentPath
         currentPath = path
         await reload()
-        if errorText != nil {
+        // reload 期间用户又导航走则不回滚，避免覆盖新目录。
+        if errorText != nil, currentPath == path {
             currentPath = previous
             await reload()
         }
@@ -100,32 +134,67 @@ final class SFTPService: ObservableObject {
     @MainActor
     func reload() async {
         guard let client else { return }
+        let token = navigation.begin()
+        let path = currentPath
+        let bound = boundConnectionID
         isLoading = true
-        defer { isLoading = false }
+        defer { if navigation.isCurrent(token) { isLoading = false } }
         do {
-            files = try await listFiles(at: currentPath, client: client)
+            let listed = try await listFiles(at: path, client: client,
+                                             connection: connection)
+            guard navigation.isCurrent(token), boundConnectionID == bound,
+                  currentPath == path else { return }
+            files = listed
             errorText = nil
         } catch {
+            guard navigation.isCurrent(token), boundConnectionID == bound else {
+                return
+            }
             errorText = error.localizedDescription
         }
     }
 
-    private func listFiles(at path: String, client: Citadel.SFTPClient) async throws -> [RemoteFile] {
+    /// 记录一次远端变更，通知树视图失效相关缓存。
+    @MainActor
+    func noteTreeMutation(at path: String) {
+        pendingTreeInvalidations.insert(path)
+        treeInvalidationVersion += 1
+    }
+
+    @MainActor
+    func consumeTreeInvalidations() -> Set<String> {
+        let pending = pendingTreeInvalidations
+        pendingTreeInvalidations = []
+        return pending
+    }
+
+    private func listFiles(at path: String, client: Citadel.SFTPClient,
+                           connection: SSHConnection? = nil) async throws -> [RemoteFile] {
         let names = try await client.listDirectory(atPath: path)
+        // Citadel listDirectory 返回 READDIR 批次数组：每个 Name 的
+        // components 才是该批全部条目。只取 components.first 会每批
+        // 只剩一项（根目录只显示一个文件夹），必须全部展开并去重。
+        let allowedNames = Set(SFTPTreePolicy.flattenedEntryNames(
+            batches: names.map { $0.components.map { $0.filename } }))
         var mapped: [RemoteFile] = []
+        var seenPaths: Set<String> = []
         for name in names {
-            guard let component = name.components.first else { continue }
-            let permissions: UInt32 = component.attributes.permissions ?? 0
-            let isDir = permissions & 0o170000 == 0o040000
-            mapped.append(RemoteFile(
-                name: component.filename,
-                path: joinPath(path, component.filename),
-                isDirectory: isDir,
-                size: component.attributes.size ?? 0,
-                permissions: component.attributes.permissions,
-                modifiedAt: component.attributes.accessModificationTime?.modificationTime))
+            for component in name.components
+            where allowedNames.contains(component.filename) {
+                let filePath = joinPath(path, component.filename)
+                guard seenPaths.insert(filePath).inserted else { continue }
+                let permissions = component.attributes.permissions
+                mapped.append(RemoteFile(
+                    name: component.filename,
+                    path: filePath,
+                    isDirectory: SFTPTreePolicy.isDirectory(permissions: permissions),
+                    size: component.attributes.size ?? 0,
+                    permissions: permissions,
+                    modifiedAt: component.attributes.accessModificationTime?.modificationTime,
+                    isSymlink: SFTPTreePolicy.isSymlink(permissions: permissions)))
+            }
         }
-        mapped = mapped.filter { $0.name != "." && $0.name != ".." }
+        await resolveSymlinks(&mapped, connection: connection)
         mapped.sort {
             if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
             return $0.name.lowercased() < $1.name.lowercased()
@@ -133,33 +202,75 @@ final class SFTPService: ObservableObject {
         return mapped
     }
 
+    /// 解析符号链接目标类型与指向：SFTP 属性是 lstat，链接本身
+    /// 既不是目录也不是普通文件。一次 exec 批量判定（上限 64 条，
+    /// 含换行的文件名跳过防解析错位）；失败时保留未解析状态，
+    /// UI 仍可点开尝试，删除只删链接本身。
+    private func resolveSymlinks(_ files: inout [RemoteFile],
+                                 connection: SSHConnection?) async {
+        let links = files.filter {
+            $0.isSymlink && !$0.path.contains("\n")
+        }.prefix(64)
+        guard !links.isEmpty, let connection else { return }
+        let quoted = links.map { TerminalSession.shellQuoted($0.path) }
+            .joined(separator: " ")
+        let command = "for p in \(quoted); do "
+            + "if [ -d \"$p\" ]; then printf 'D\\n'; "
+            + "elif [ -e \"$p\" ]; then printf 'F\\n'; "
+            + "else printf 'X\\n'; fi; "
+            + "readlink -- \"$p\" 2>/dev/null || printf '\\n'; done"
+        guard let output = try? await connection.exec(
+            command, maxResponseSize: 64 * 1024) else { return }
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+        for (offset, link) in links.enumerated() {
+            let kindIndex = offset * 2
+            guard kindIndex + 1 < lines.count,
+                  let idx = files.firstIndex(where: { $0.path == link.path })
+            else { continue }
+            files[idx].isDirectory = lines[kindIndex] == "D"
+            let target = lines[kindIndex + 1]
+            files[idx].linkTarget = target.isEmpty ? nil : target
+        }
+    }
+
     /// 查询远端文件元数据（经父目录列表，Citadel 无公开 stat 时的可靠路径）。
     func remoteMeta(atPath path: String) async -> RemoteFile? {
         guard let client else { return nil }
-        let parent = (path as NSString).deletingLastPathComponent
+        if path == "/" {
+            return RemoteFile(name: "/", path: "/", isDirectory: true,
+                              size: 0, permissions: nil, modifiedAt: nil)
+        }
+        let parent = SFTPTreePolicy.parentPath(of: path)
         let name = (path as NSString).lastPathComponent
-        let listing = try? await listFiles(at: parent.isEmpty ? "/" : parent, client: client)
+        let listing = try? await listFiles(at: parent, client: client,
+                                           connection: connection)
         return listing?.first { $0.name == name }
     }
 
     /// 树状视图懒加载：列指定目录子项，不改变 currentPath/files。
-    /// 失败返回 nil 并写入 errorText，调用方保持节点收起。
+    /// 失败返回 nil 并写入 errorText，调用方保持节点收起；
+    /// 加载期间连接已切换则丢弃结果。
     @MainActor
     func treeChildren(at path: String) async -> [RemoteFile]? {
         guard let client else { return nil }
+        let bound = boundConnectionID
         do {
-            let children = try await listFiles(at: path, client: client)
+            let children = try await listFiles(at: path, client: client,
+                                               connection: connection)
+            guard boundConnectionID == bound else { return nil }
             errorText = nil
             return children
         } catch {
-            errorText = error.localizedDescription
+            if boundConnectionID == bound {
+                errorText = error.localizedDescription
+            }
             return nil
         }
     }
 
     func joinPath(_ base: String, _ name: String) -> String {
-        if name.hasPrefix("/") { return name }
-        return base.hasSuffix("/") ? base + name : base + "/" + name
+        SFTPTreePolicy.join(parent: base, name: name)
     }
 
     @MainActor
@@ -170,16 +281,22 @@ final class SFTPService: ObservableObject {
 
     @MainActor
     func goUp() async {
-        let parent = (currentPath as NSString).deletingLastPathComponent
-        currentPath = parent.isEmpty ? "/" : parent
+        currentPath = SFTPTreePolicy.parentPath(of: currentPath)
         await reload()
     }
 
     @MainActor
     func createDirectory(name: String) async {
         guard let client else { return }
+        guard let target = SFTPTreePolicy.renamedPath(
+            originalPath: joinPath(currentPath, ".placeholder"),
+            newName: name) else {
+            errorText = L10n.t("sftp.name.invalid")
+            return
+        }
         do {
-            try await client.createDirectory(atPath: joinPath(currentPath, name))
+            try await client.createDirectory(atPath: target)
+            noteTreeMutation(at: currentPath)
             await reload()
         } catch { errorText = error.localizedDescription }
     }
@@ -187,13 +304,24 @@ final class SFTPService: ObservableObject {
     @MainActor
     func rename(file: RemoteFile, to newName: String) async {
         guard let client else { return }
-        // 覆盖冲突检测：目标已存在直接拒绝，不静默覆盖。
-        if files.contains(where: { $0.name == newName && $0.path != file.path }) {
-            errorText = L10n.tf("sftp.conflict.exists", newName)
+        // 目标落在原文件父目录（树中可重命名非当前目录的文件），
+        // 不能拼 currentPath 把文件搬走。
+        guard let target = SFTPTreePolicy.renamedPath(
+            originalPath: file.path, newName: newName) else {
+            errorText = L10n.t("sftp.name.invalid")
+            return
+        }
+        if target == file.path { return }
+        // 覆盖冲突检测以目标父目录实际列表为准，不只看当前目录 files。
+        if await remoteMeta(atPath: target) != nil {
+            errorText = L10n.tf("sftp.conflict.exists",
+                                (target as NSString).lastPathComponent)
             return
         }
         do {
-            try await client.rename(at: file.path, to: joinPath(currentPath, newName))
+            try await client.rename(at: file.path, to: target)
+            noteTreeMutation(at: file.path)
+            noteTreeMutation(at: target)
             await reload()
         } catch { errorText = error.localizedDescription }
     }
@@ -202,10 +330,16 @@ final class SFTPService: ObservableObject {
     func delete(file: RemoteFile) async {
         guard let client else { return }
         do {
-            if file.isDirectory {
+            if file.isDirectory && !file.isSymlink {
                 _ = try await connection?.exec("rm -rf -- \(TerminalSession.shellQuoted(file.path))")
             } else {
+                // 符号链接只删链接本身，绝不递归进目标。
                 try await client.remove(at: file.path)
+            }
+            noteTreeMutation(at: file.path)
+            if currentPath == file.path
+                || currentPath.hasPrefix(file.path + "/") {
+                currentPath = SFTPTreePolicy.parentPath(of: file.path)
             }
             await reload()
         } catch { errorText = error.localizedDescription }
@@ -213,8 +347,15 @@ final class SFTPService: ObservableObject {
 
     @MainActor
     func chmod(file: RemoteFile, mode: String) async {
+        let trimmed = mode.trimmingCharacters(in: .whitespaces)
+        guard (3...4).contains(trimmed.count),
+              trimmed.allSatisfy({ ("0"..."7").contains($0) }) else {
+            errorText = L10n.t("sftp.chmod.invalid")
+            return
+        }
         do {
-            _ = try await connection?.exec("chmod \(mode) -- \(TerminalSession.shellQuoted(file.path))")
+            _ = try await connection?.exec("chmod \(trimmed) -- \(TerminalSession.shellQuoted(file.path))")
+            noteTreeMutation(at: file.path)
             await reload()
         } catch { errorText = error.localizedDescription }
     }
@@ -237,23 +378,84 @@ final class SFTPService: ObservableObject {
     }
 
     func pauseTransfer(_ id: UUID) {
+        guard transfers.contains(where: {
+            $0.id == id && ($0.state == "queued" || $0.state == "running")
+        }) else { return }
         pausedIDs.insert(id)
         updateTransfer(id) { $0.state = "paused" }
     }
 
     func resumeTransfer(_ id: UUID) {
         pausedIDs.remove(id)
-        updateTransfer(id) { if $0.state == "paused" { $0.state = "running" } }
+        let started = startedIDs.contains(id)
+        updateTransfer(id) {
+            if $0.state == "paused" { $0.state = started ? "running" : "queued" }
+        }
     }
 
     func cancelTransfer(_ id: UUID) {
+        guard transfers.contains(where: {
+            $0.id == id && !$0.finished && !$0.failed
+        }) else { return }
         cancelledIDs.insert(id)
         pausedIDs.remove(id)
         updateTransfer(id) { $0.state = "cancelled" }
     }
 
+    /// 切换连接/关闭时作废全部未完成任务；队列仍逐个跑完
+    /// checkpoint 以便等待方拿到 nil，不悬挂。
+    @MainActor
+    func cancelAllTransfers() {
+        for item in transfers where !item.finished && !item.failed {
+            cancelledIDs.insert(item.id)
+            pausedIDs.remove(item.id)
+            updateTransfer(item.id) { $0.state = "cancelled" }
+        }
+    }
+
     func clearFinishedTransfers() {
-        transfers.removeAll { $0.finished || $0.failed || $0.state == "cancelled" }
+        let removed = transfers.filter {
+            $0.finished || $0.failed || $0.state == "cancelled"
+        }.map { $0.id }
+        transfers.removeAll { removed.contains($0.id) }
+        for id in removed {
+            pausedIDs.remove(id)
+            cancelledIDs.remove(id)
+            startedIDs.remove(id)
+            jobResults.removeValue(forKey: id)
+        }
+    }
+
+    /// 入队即登记可见的 queued 项，返回任务 id。
+    @MainActor
+    private func registerTransfer(name: String, isUpload: Bool,
+                                  totalBytes: UInt64) -> UUID {
+        var item = TransferItem(name: name, isUpload: isUpload,
+                                totalBytes: totalBytes)
+        item.state = "queued"
+        transfers.insert(item, at: 0)
+        return item.id
+    }
+
+    @MainActor
+    private func finishJob(_ id: UUID, url: URL?) {
+        startedIDs.remove(id)
+        pausedIDs.remove(id)
+        if let waiter = jobWaiters.removeValue(forKey: id) {
+            waiter.resume(returning: url)
+        } else {
+            jobResults[id] = url
+        }
+    }
+
+    @MainActor
+    private func waitForJob(_ id: UUID) async -> URL? {
+        if let result = jobResults.removeValue(forKey: id) {
+            return result
+        }
+        return await withCheckedContinuation { continuation in
+            jobWaiters[id] = continuation
+        }
     }
 
     private func updateTransfer(_ id: UUID, _ mutate: @escaping (inout TransferItem) -> Void) {
@@ -278,106 +480,247 @@ final class SFTPService: ObservableObject {
         return !cancelledIDs.contains(id)
     }
 
-    // MARK: - 下载（断点续传）
-
-    /// 下载到临时目录并返回本地 URL。已有部分文件时按策略续传/覆盖/跳过/改名。
+    /// 任务真正开始执行（排队/暂停后）：标记 running。
     @MainActor
-    func download(file: RemoteFile,
-                  policy: TransferConflictPolicy = .resume) async -> URL? {
-        await withCheckedContinuation { continuation in
-            enqueue { [weak self] in
-                guard let self else { continuation.resume(returning: nil); return }
-                let url = await self.performDownload(file: file, policy: policy)
-                continuation.resume(returning: url)
-            }
+    private func markStarted(_ id: UUID) {
+        startedIDs.insert(id)
+        if !pausedIDs.contains(id), !cancelledIDs.contains(id) {
+            updateTransfer(id) { $0.state = "running" }
         }
     }
 
-    /// 批量下载（入队串行执行）。
+    // MARK: - 下载（断点续传）
+
+    /// 下载到临时目录并返回本地 URL。已有部分文件时按策略续传/覆盖/跳过/改名。
+    /// 入队即在 transfers 中可见（queued），不再等轮到执行才出现。
+    @MainActor
+    func download(file: RemoteFile,
+                  policy: TransferConflictPolicy = .resume) async -> URL? {
+        let id = scheduleDownload(file: file, policy: policy)
+        return await waitForJob(id)
+    }
+
+    /// 批量下载：全部文件先一次性入队（队列里全可见），再串行执行，
+    /// 返回全部成功文件的 URL（供多文件分享，而非只分享第一个）。
     @MainActor
     func downloadBatch(files: [RemoteFile],
                        policy: TransferConflictPolicy = .resume) async -> [URL] {
+        let ids = files.filter { !$0.isDirectory }
+            .map { scheduleDownload(file: $0, policy: policy) }
         var urls: [URL] = []
-        for file in files where !file.isDirectory {
-            if let url = await download(file: file, policy: policy) {
-                urls.append(url)
-            }
+        for id in ids {
+            if let url = await waitForJob(id) { urls.append(url) }
         }
         return urls
     }
 
     @MainActor
-    private func performDownload(file: RemoteFile,
-                                 policy: TransferConflictPolicy) async -> URL? {
-        guard let client else { return nil }
-        var localName = file.name
-        var localURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent(localName)
-        var existingSize: UInt64 = 0
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: localURL.path),
-           let size = attrs[.size] as? NSNumber {
-            existingSize = size.uint64Value
+    private func scheduleDownload(file: RemoteFile,
+                                  policy: TransferConflictPolicy) -> UUID {
+        let id = registerTransfer(name: file.name, isUpload: false,
+                                  totalBytes: file.size)
+        // 捕获入队时的 client/连接：执行时若已切换连接，
+        // 任务作废而不是拿新主机的通道下旧路径。
+        let capturedClient = client
+        let capturedConnection = connection
+        enqueue { [weak self] in
+            guard let self else { return }
+            let url = await self.performDownload(
+                file: file, policy: policy, itemID: id,
+                client: capturedClient, connection: capturedConnection)
+            self.finishJob(id, url: url)
         }
+        return id
+    }
+
+    /// 下载落盘位置：按主机+远端路径哈希分目录，保留原文件名，
+    /// 不同主机/目录的同名文件互不覆盖，部分文件与元数据成对存放。
+    private func downloadLocation(file: RemoteFile, hostID: String,
+                                  renamed: Bool) -> (url: URL, metaURL: URL) {
+        let safeName = sanitizedLocalName(file.name)
+        let key = Self.stableHash(hostID + "|" + file.path
+                                  + (renamed ? "|" + uniqueName(safeName) : ""))
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("freeshell-downloads")
+            .appendingPathComponent(key)
+        return (directory.appendingPathComponent(safeName),
+                directory.appendingPathComponent(".resume.json"))
+    }
+
+    private func sanitizedLocalName(_ raw: String) -> String {
+        var name = (raw as NSString).lastPathComponent
+            .trimmingCharacters(in: .whitespaces)
+        if name.isEmpty || name == "." || name == ".." { name = "file" }
+        return name
+    }
+
+    private static func stableHash(_ value: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in value.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
+        }
+        return String(format: "%016llx", hash)
+    }
+
+    private func loadResumeMetadata(at url: URL) -> ResumeMetadata? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(ResumeMetadata.self, from: data)
+    }
+
+    private func saveResumeMetadata(_ meta: ResumeMetadata, at url: URL) {
+        guard let data = try? JSONEncoder().encode(meta) else { return }
+        try? data.write(to: url, options: [.atomic])
+    }
+
+    @MainActor
+    private func performDownload(file: RemoteFile,
+                                 policy: TransferConflictPolicy,
+                                 itemID: UUID,
+                                 client: Citadel.SFTPClient?,
+                                 connection: SSHConnection?) async -> URL? {
+        guard await checkpoint(itemID) else {
+            updateTransfer(itemID) { $0.state = "cancelled" }
+            return nil
+        }
+        guard let client, let connection,
+              boundConnectionID == ObjectIdentifier(connection) else {
+            errorText = L10n.t("sftp.notconnected")
+            updateTransfer(itemID) { $0.failed = true; $0.state = "failed" }
+            return nil
+        }
+        markStarted(itemID)
+        let hostID = connection.host.id.uuidString
+        var location = downloadLocation(file: file, hostID: hostID,
+                                        renamed: false)
+        func existingSize(at url: URL) -> UInt64 {
+            ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size])
+                as? NSNumber)?.uint64Value ?? 0
+        }
+        var existing = existingSize(at: location.url)
+        let storedMeta = loadResumeMetadata(at: location.metaURL)
+        let identityMatches = storedMeta?.hostID == hostID
+            && storedMeta?.remotePath == file.path
+            && storedMeta?.remoteSize == file.size
         switch policy {
-        case .skip where existingSize > 0:
-            return localURL
-        case .rename where existingSize > 0:
-            localName = uniqueName(file.name)
-            localURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent(localName)
-            existingSize = 0
+        case .skip where existing > 0:
+            // 跳过只认已完整下载的文件，部分文件不当成功返回。
+            if identityMatches, existing == file.size {
+                updateTransfer(itemID) {
+                    $0.finished = true; $0.state = "done"
+                    $0.doneBytes = $0.totalBytes
+                }
+                return location.url
+            }
+            errorText = L10n.tf("sftp.conflict.exists", file.name)
+            updateTransfer(itemID) { $0.failed = true; $0.state = "failed" }
+            return nil
+        case .rename where existing > 0:
+            location = downloadLocation(file: file, hostID: hostID,
+                                        renamed: true)
+            existing = 0
         case .overwrite:
-            existingSize = 0
+            existing = 0
         case .resume, .skip, .rename:
             break
         }
-        if existingSize >= file.size, file.size > 0, policy == .resume {
-            return localURL
+        if policy == .resume, existing > 0 {
+            if identityMatches, existing == file.size, file.size > 0 {
+                try? FileManager.default.removeItem(at: location.metaURL)
+                updateTransfer(itemID) {
+                    $0.finished = true; $0.state = "done"
+                    $0.doneBytes = $0.totalBytes
+                }
+                return location.url
+            }
+            // 元数据对不上（远端已改/换主机/部分大小不符）禁止盲续，
+            // 从头重下。
+            let canResume = storedMeta?.canResume(
+                hostID: hostID, remotePath: file.path,
+                remoteSize: file.size,
+                remoteModifiedAt: file.modifiedAt?.timeIntervalSince1970,
+                actualPartialBytes: existing) ?? false
+            if !canResume { existing = 0 }
         }
-        var item = TransferItem(name: file.name, isUpload: false, totalBytes: file.size)
-        item.doneBytes = existingSize
-        item.state = "running"
-        transfers.insert(item, at: 0)
-        let itemID = item.id
+        updateTransfer(itemID) { $0.doneBytes = existing }
+        var meta = ResumeMetadata(
+            hostID: hostID, remotePath: file.path, remoteSize: file.size,
+            remoteModifiedAt: file.modifiedAt?.timeIntervalSince1970,
+            partialBytes: existing)
         do {
-            if existingSize == 0 {
-                FileManager.default.createFile(atPath: localURL.path, contents: nil)
+            try FileManager.default.createDirectory(
+                at: location.url.deletingLastPathComponent(),
+                withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: location.url.path) {
+                FileManager.default.createFile(atPath: location.url.path,
+                                               contents: nil)
             }
-            let handle = try FileHandle(forWritingTo: localURL)
+            let handle = try FileHandle(forWritingTo: location.url)
             defer { try? handle.close() }
-            if existingSize > 0 {
-                handle.seekToEndOfFile()
+            if existing == 0 {
+                handle.truncateFile(atOffset: 0)
+            } else {
+                handle.seek(toFileOffset: existing)
             }
-            var offset = existingSize
+            saveResumeMetadata(meta, at: location.metaURL)
+            var offset = existing
+            var reachedEOF = false
             var cancelled = false
+            var chunksSinceMetaSave = 0
             try await client.withFile(filePath: file.path,
                                       flags: [SFTPOpenFileFlags.read]) { remote in
-                while offset < file.size || file.size == 0 {
+                // 读到 0 字节才是 EOF；短读不等于结束，
+                // 旧逻辑遇短块即 break 会把截断文件当成功。
+                while true {
                     guard await self.checkpoint(itemID) else {
                         cancelled = true
                         break
                     }
-                    let chunk = try await remote.read(from: offset, length: 64 * 1024)
-                    if chunk.readableBytes == 0 { break }
+                    let chunk = try await remote.read(from: offset,
+                                                      length: 64 * 1024)
+                    if chunk.readableBytes == 0 {
+                        reachedEOF = true
+                        break
+                    }
                     handle.write(Data(chunk.readableBytesView))
                     offset += UInt64(chunk.readableBytes)
+                    if file.size > 0, offset > file.size {
+                        throw FreeshellError.message(
+                            L10n.t("sftp.transfer.incomplete"))
+                    }
                     let done = offset
                     await MainActor.run {
                         self.updateTransfer(itemID) { $0.doneBytes = done }
                     }
-                    if chunk.readableBytes < 64 * 1024 { break }
+                    chunksSinceMetaSave += 1
+                    if chunksSinceMetaSave >= 16 {
+                        chunksSinceMetaSave = 0
+                        meta.partialBytes = offset
+                        self.saveResumeMetadata(meta, at: location.metaURL)
+                    }
                 }
             }
+            meta.partialBytes = offset
             if cancelled {
+                saveResumeMetadata(meta, at: location.metaURL)
                 updateTransfer(itemID) { $0.state = "cancelled" }
                 return nil
             }
+            guard SFTPTransferPolicy.downloadIsComplete(
+                receivedBytes: offset, expectedSize: file.size,
+                reachedEOF: reachedEOF) else {
+                saveResumeMetadata(meta, at: location.metaURL)
+                throw FreeshellError.message(
+                    L10n.t("sftp.transfer.incomplete"))
+            }
+            try? FileManager.default.removeItem(at: location.metaURL)
             updateTransfer(itemID) {
                 $0.finished = true
                 $0.state = "done"
-                $0.doneBytes = $0.totalBytes
+                $0.doneBytes = offset
+                if $0.totalBytes == 0 { $0.totalBytes = offset }
             }
-            return localURL
+            return location.url
         } catch {
             errorText = error.localizedDescription
             updateTransfer(itemID) {
@@ -391,62 +734,129 @@ final class SFTPService: ObservableObject {
     // MARK: - 上传（断点续传）
 
     /// 上传单个文件。toDirectory 为 nil 时传到当前目录；
-    /// 拖放到目录行时传该目录路径（项9）。
+    /// 拖放到目录行时传该目录路径（项9）。入队即 queued 可见。
     @MainActor
     func upload(localURL: URL, policy: TransferConflictPolicy = .resume,
                 toDirectory: String? = nil) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            enqueue { [weak self] in
-                await self?.performUpload(localURL: localURL, policy: policy,
-                                          toDirectory: toDirectory)
-                continuation.resume()
-            }
-        }
+        let id = scheduleUpload(localURL: localURL, policy: policy,
+                                toDirectory: toDirectory)
+        _ = await waitForJob(id)
     }
 
-    /// 批量上传（入队串行执行）。
+    /// 批量上传：全部先入队可见，再串行执行。
     @MainActor
     func uploadBatch(localURLs: [URL], policy: TransferConflictPolicy = .resume,
                      toDirectory: String? = nil) async {
-        for url in localURLs {
-            await upload(localURL: url, policy: policy, toDirectory: toDirectory)
+        let ids = localURLs.map {
+            scheduleUpload(localURL: $0, policy: policy,
+                           toDirectory: toDirectory)
         }
+        for id in ids { _ = await waitForJob(id) }
+    }
+
+    @MainActor
+    private func scheduleUpload(localURL: URL,
+                                policy: TransferConflictPolicy,
+                                toDirectory: String?) -> UUID {
+        let size = ((try? FileManager.default
+            .attributesOfItem(atPath: localURL.path)[.size]) as? NSNumber)?
+            .uint64Value ?? 0
+        let id = registerTransfer(name: localURL.lastPathComponent,
+                                  isUpload: true, totalBytes: size)
+        let capturedClient = client
+        let capturedConnection = connection
+        // 目标目录在入队时定格，排队期间切目录不串目标。
+        let targetDirectory = toDirectory ?? currentPath
+        enqueue { [weak self] in
+            guard let self else { return }
+            await self.performUpload(
+                localURL: localURL, policy: policy,
+                targetDirectory: targetDirectory, itemID: id,
+                client: capturedClient, connection: capturedConnection)
+            self.finishJob(id, url: nil)
+        }
+        return id
+    }
+
+    private func uploadMetaKey(hostID: String, remotePath: String) -> String {
+        "sftp.uploadResume.\(Self.stableHash(hostID + "|" + remotePath))"
     }
 
     @MainActor
     private func performUpload(localURL: URL,
                                policy: TransferConflictPolicy,
-                               toDirectory: String? = nil) async {
-        guard let client else { return }
+                               targetDirectory: String,
+                               itemID: UUID,
+                               client: Citadel.SFTPClient?,
+                               connection: SSHConnection?) async {
+        guard await checkpoint(itemID) else {
+            updateTransfer(itemID) { $0.state = "cancelled" }
+            return
+        }
+        guard let client, let connection,
+              boundConnectionID == ObjectIdentifier(connection) else {
+            errorText = L10n.t("sftp.notconnected")
+            updateTransfer(itemID) { $0.failed = true; $0.state = "failed" }
+            return
+        }
+        markStarted(itemID)
         let accessing = localURL.startAccessingSecurityScopedResource()
         defer { if accessing { localURL.stopAccessingSecurityScopedResource() } }
         var name = localURL.lastPathComponent
-        let size = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size]
-            as? NSNumber)?.uint64Value ?? 0
-        let targetDirectory = toDirectory ?? currentPath
+        let attrs = try? FileManager.default.attributesOfItem(atPath: localURL.path)
+        let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+        let localModified = (attrs?[.modificationDate] as? Date)?
+            .timeIntervalSince1970
         var remotePath = joinPath(targetDirectory, name)
+        let hostID = connection.host.id.uuidString
         let existing = await remoteMeta(atPath: remotePath)
         var offset: UInt64 = 0
         var truncate = true
         if let existing, !existing.isDirectory {
             switch policy {
             case .skip:
+                updateTransfer(itemID) {
+                    $0.finished = true; $0.state = "done"
+                    $0.doneBytes = $0.totalBytes
+                }
                 return
             case .rename:
                 name = uniqueName(name)
                 remotePath = joinPath(targetDirectory, name)
             case .resume where existing.size > 0 && existing.size < size:
-                offset = existing.size
-                truncate = false
+                // 只有本地记录的续传元数据与远端部分大小、本地
+                // 大小/mtime 全吻合才 append，否则截断重传，
+                // 避免把别的文件内容拼到远端部分文件后面。
+                let key = uploadMetaKey(hostID: hostID, remotePath: remotePath)
+                let stored = UserDefaults.standard.data(forKey: key)
+                    .flatMap { try? JSONDecoder().decode(
+                        ResumeMetadata.self, from: $0) }
+                if stored?.canResume(hostID: hostID, remotePath: remotePath,
+                                     remoteSize: size,
+                                     remoteModifiedAt: localModified,
+                                     actualPartialBytes: existing.size) == true {
+                    offset = existing.size
+                    truncate = false
+                }
             case .resume, .overwrite:
                 break
             }
         }
-        var item = TransferItem(name: name, isUpload: true, totalBytes: size)
-        item.doneBytes = offset
-        item.state = "running"
-        transfers.insert(item, at: 0)
-        let itemID = item.id
+        updateTransfer(itemID) {
+            $0.name = name
+            $0.totalBytes = size
+            $0.doneBytes = offset
+        }
+        let metaKey = uploadMetaKey(hostID: hostID, remotePath: remotePath)
+        var meta = ResumeMetadata(hostID: hostID, remotePath: remotePath,
+                                  remoteSize: size,
+                                  remoteModifiedAt: localModified,
+                                  partialBytes: offset)
+        func persistMeta() {
+            if let data = try? JSONEncoder().encode(meta) {
+                UserDefaults.standard.set(data, forKey: metaKey)
+            }
+        }
         do {
             let handle = try FileHandle(forReadingFrom: localURL)
             defer { try? handle.close() }
@@ -455,7 +865,9 @@ final class SFTPService: ObservableObject {
             }
             var flags: SFTPOpenFileFlags = [.write, .create]
             if truncate { flags.insert(.truncate) }
+            persistMeta()
             var cancelled = false
+            var chunksSinceMetaSave = 0
             try await client.withFile(filePath: remotePath, flags: flags) { remote in
                 while true {
                     guard await self.checkpoint(itemID) else {
@@ -472,17 +884,37 @@ final class SFTPService: ObservableObject {
                     await MainActor.run {
                         self.updateTransfer(itemID) { $0.doneBytes = done }
                     }
+                    chunksSinceMetaSave += 1
+                    if chunksSinceMetaSave >= 16 {
+                        chunksSinceMetaSave = 0
+                        meta.partialBytes = offset
+                        persistMeta()
+                    }
                 }
             }
+            meta.partialBytes = offset
+            persistMeta()
             if cancelled {
                 updateTransfer(itemID) { $0.state = "cancelled" }
                 return
             }
+            guard offset == size else {
+                throw FreeshellError.message(
+                    L10n.t("sftp.transfer.incomplete"))
+            }
+            // 落盘校验：远端大小必须与本地一致才算完成。
+            if let remote = await remoteMeta(atPath: remotePath),
+               remote.size != size {
+                throw FreeshellError.message(
+                    L10n.t("sftp.transfer.incomplete"))
+            }
+            UserDefaults.standard.removeObject(forKey: metaKey)
             updateTransfer(itemID) {
                 $0.finished = true
                 $0.state = "done"
                 $0.doneBytes = $0.totalBytes
             }
+            noteTreeMutation(at: targetDirectory)
             await reload()
         } catch {
             errorText = error.localizedDescription
@@ -503,27 +935,65 @@ final class SFTPService: ObservableObject {
 
     // MARK: - 文本读写（编辑冲突检测）
 
-    func readText(file: RemoteFile, maxBytes: Int = 512 * 1024) async throws -> String {
-        guard let client else { throw FreeshellError.message(L10n.t("sftp.notconnected")) }
-        return try await client.withFile(filePath: file.path,
-                                         flags: [SFTPOpenFileFlags.read]) { remote in
-            let buffer = try await remote.read(from: 0, length: UInt32(maxBytes))
-            return String(buffer: buffer)
+    /// 分块读满到 EOF 或上限+1 字节：单次 read 可能短读，
+    /// 只读一次会把大文件误判为完整。truncated 表示远端还有
+    /// 未读内容，此时禁止进入编辑保存（会截断远端文件）。
+    func readTextChecked(file: RemoteFile, maxBytes: Int = 512 * 1024)
+        async throws -> (text: String, truncated: Bool) {
+        guard let client else {
+            throw FreeshellError.message(L10n.t("sftp.notconnected"))
         }
+        let bound = boundConnectionID
+        let result = try await client.withFile(
+            filePath: file.path,
+            flags: [SFTPOpenFileFlags.read]) { remote -> (Data, Bool) in
+            var data = Data()
+            var offset: UInt64 = 0
+            while data.count <= maxBytes {
+                let want = min(64 * 1024, maxBytes + 1 - data.count)
+                let chunk = try await remote.read(from: offset,
+                                                  length: UInt32(want))
+                if chunk.readableBytes == 0 { break }
+                data.append(Data(chunk.readableBytesView))
+                offset += UInt64(chunk.readableBytes)
+            }
+            let truncated = SFTPTransferPolicy.editReadIsTruncated(
+                bytesRead: data.count, maxBytes: maxBytes,
+                remoteSize: file.size)
+            if data.count > maxBytes { data = Data(data.prefix(maxBytes)) }
+            return (data, truncated)
+        }
+        guard boundConnectionID == bound else {
+            throw FreeshellError.message(L10n.t("sftp.notconnected"))
+        }
+        return (String(decoding: result.0, as: UTF8.self), result.1)
+    }
+
+    func readText(file: RemoteFile, maxBytes: Int = 512 * 1024) async throws -> String {
+        try await readTextChecked(file: file, maxBytes: maxBytes).text
     }
 
     /// 读取文本并返回打开时的元数据快照，供保存时冲突检测。
+    /// 读满截断（远端大于上限）直接抛错，禁止打开编辑后保存截断。
     func readTextWithMeta(file: RemoteFile) async throws -> (text: String, meta: RemoteFile) {
-        let text = try await readText(file: file)
         let meta = await remoteMeta(atPath: file.path) ?? file
-        return (text, meta)
+        let checked = try await readTextChecked(file: meta)
+        guard !checked.truncated else {
+            throw FreeshellError.message(L10n.t("sftp.edit.tooLarge"))
+        }
+        return (checked.text, meta)
     }
 
     /// 保存文本：远端在打开后被改过（大小/mtime 变化）则抛冲突，不静默覆盖。
+    /// truncated 为 true（打开时只读到前半段）一律拒绝保存。
     @MainActor
     func writeText(file: RemoteFile, text: String,
                    openedMeta: RemoteFile? = nil,
-                   force: Bool = false) async throws {
+                   force: Bool = false,
+                   truncated: Bool = false) async throws {
+        guard !truncated else {
+            throw FreeshellError.message(L10n.t("sftp.edit.tooLarge"))
+        }
         guard let client else { throw FreeshellError.message(L10n.t("sftp.notconnected")) }
         if let openedMeta, !force, let current = await remoteMeta(atPath: file.path) {
             let sizeChanged = current.size != openedMeta.size
@@ -532,12 +1002,23 @@ final class SFTPService: ObservableObject {
                 throw FreeshellError.message(L10n.t("sftp.edit.conflict"))
             }
         }
+        let bytes = Array(text.utf8)
         try await client.withFile(filePath: file.path,
                                   flags: [SFTPOpenFileFlags.write, .create, .truncate]) { remote in
-            var buffer = ByteBuffer()
-            buffer.writeString(text)
-            try await remote.write(buffer, at: 0)
+            var offset: UInt64 = 0
+            while Int(offset) < bytes.count {
+                let end = min(bytes.count, Int(offset) + 64 * 1024)
+                var buffer = ByteBuffer()
+                buffer.writeBytes(bytes[Int(offset)..<end])
+                try await remote.write(buffer, at: offset)
+                offset = UInt64(end)
+            }
         }
+        if let remote = await remoteMeta(atPath: file.path),
+           remote.size != UInt64(bytes.count) {
+            throw FreeshellError.message(L10n.t("sftp.transfer.incomplete"))
+        }
+        noteTreeMutation(at: file.path)
         await reload()
     }
 
@@ -585,8 +1066,12 @@ final class SFTPService: ObservableObject {
                 + " -- \(quotedRoot) 2>/dev/null"
                 + " | head -n \(cappedLimit + 1)"
         }
+        let bound = boundConnectionID
         let output = try await connection.exec(command,
                                                maxResponseSize: 1024 * 1024)
+        guard boundConnectionID == bound else {
+            throw FreeshellError.message(L10n.t("sftp.notconnected"))
+        }
         var lines = output.split(separator: "\n", omittingEmptySubsequences: true)
             .map(String.init)
         let truncated = lines.count > cappedLimit
@@ -635,8 +1120,14 @@ final class SFTPService: ObservableObject {
         return result
     }
 
+    @MainActor
     func close() async {
-        try? await client?.close()
+        _ = navigation.begin()
+        cancelAllTransfers()
+        let oldClient = client
         client = nil
+        connection = nil
+        boundConnectionID = nil
+        try? await oldClient?.close()
     }
 }

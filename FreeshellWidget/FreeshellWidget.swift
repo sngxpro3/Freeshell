@@ -104,7 +104,9 @@ struct FreeshellEntry: TimelineEntry {
     }
 
     var onlineCount: Int {
-        hosts.filter { $0.online }.count
+        // 按每台主机自己的 updatedAt 判新鲜度：generatedAt 被其他
+        // 主机刷新时，旧主机的 online 不能永久冒充在线。
+        hosts.filter { $0.effectiveOnline(now: date) }.count
     }
 
     /// 快照是否已过期：无快照不算“过期”（走空状态），
@@ -142,11 +144,21 @@ struct FreeshellTimelineProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<FreeshellEntry>) -> Void) {
         let now = Date()
-        let entry = FreeshellEntry(date: now, snapshot: SnapshotLoader.load())
-        // 只给一条当前条目 + .after 策略：到点后系统回调重新读快照。
-        // 不预生成未来条目——未来的指标值我们并不知道，编造等于假数据。
+        let snapshot = SnapshotLoader.load()
+        var entries = [FreeshellEntry(date: now, snapshot: snapshot)]
+        // 预生成一条“过期翻转”条目：最早一台在线主机新鲜度到期时
+        // 自动显示离线/过期，不编造未来指标，只改状态判定时间。
+        if let snapshot {
+            let expiries = snapshot.hosts.filter { $0.online }
+                .map { $0.updatedAt.addingTimeInterval(
+                    WidgetFreshness.onlineStaleAfter + 1) }
+                .filter { $0 > now }
+            if let flip = expiries.min() {
+                entries.append(FreeshellEntry(date: flip, snapshot: snapshot))
+            }
+        }
         let nextRefresh = now.addingTimeInterval(FreeshellWidgetConstants.refreshInterval)
-        completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+        completion(Timeline(entries: entries, policy: .after(nextRefresh)))
     }
 }
 
@@ -580,15 +592,15 @@ private struct SmallView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
-                StatusDot(online: host.online)
+                StatusDot(online: host.effectiveOnline(now: entry.date))
                 Text(host.name)
                     .font(.system(size: 14, weight: .bold))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
-                Text(L(host.online ? "widget.online" : "widget.offline"))
+                Text(L(host.effectiveOnline(now: entry.date) ? "widget.online" : (host.online ? "widget.stale" : "widget.offline")))
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(host.online ? .green : .red)
+                    .foregroundColor(host.effectiveOnline(now: entry.date) ? .green : .red)
             }
             Text(host.hostname)
                 .font(.system(size: 10))
@@ -635,7 +647,7 @@ private struct HostRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: detailed ? 4 : 3) {
             HStack(spacing: 5) {
-                StatusDot(online: host.online, size: 7)
+                StatusDot(online: host.effectiveOnline(now: now), size: 7)
                 Text(host.name)
                     .font(.system(size: detailed ? 13 : 12, weight: .bold))
                     .lineLimit(1)
@@ -646,14 +658,14 @@ private struct HostRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
-                if host.online {
+                if host.effectiveOnline(now: now) {
                     Text("↓ \(Fmt.rate(host.netRxRate))  ↑ \(Fmt.rate(host.netTxRate))")
                         .font(.system(size: 10, design: .rounded))
                         
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 } else {
-                    Text(L("widget.offline"))
+                    Text(L(host.online ? "widget.stale" : "widget.offline"))
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(.red)
                 }
@@ -679,7 +691,7 @@ private struct HostRow: View {
                 .lineLimit(1)
             }
         }
-        .opacity(host.online ? 1 : 0.55)
+        .opacity(host.effectiveOnline(now: now) ? 1 : 0.55)
     }
 }
 
@@ -752,9 +764,9 @@ private struct AccessoryCircularView: View {
     var body: some View {
         if let host = entry.firstHost {
             ZStack {
-                MetricRing(value: host.online ? host.cpuPercent : nil, lineWidth: 6)
+                MetricRing(value: host.effectiveOnline(now: entry.date) ? host.cpuPercent : nil, lineWidth: 6)
                 VStack(spacing: 0) {
-                    Text(host.online ? Fmt.percent(host.cpuPercent) : L("widget.unknown"))
+                    Text(host.effectiveOnline(now: entry.date) ? Fmt.percent(host.cpuPercent) : L("widget.unknown"))
                         .font(.system(size: 13, weight: .bold, design: .rounded))
                         
                         .lineLimit(1)
@@ -782,7 +794,7 @@ private struct AccessoryRectangularView: View {
         if let host = entry.firstHost {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    StatusDot(online: host.online, size: 7)
+                    StatusDot(online: host.effectiveOnline(now: entry.date), size: 7)
                     Text(host.name)
                         .font(.system(size: 13, weight: .bold))
                         .lineLimit(1)

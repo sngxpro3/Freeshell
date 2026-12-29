@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine
 import LocalAuthentication
 import CryptoKit
 import FreeshellKit
@@ -18,6 +19,12 @@ struct FreeshellApp: App {
     }
 }
 
+/// 待确认外部动作的 alert item 包装（绑定主机/来源/过期）。
+struct PendingActionConfirmItem: Identifiable {
+    let id = UUID()
+    var action: PendingTerminalAction
+}
+
 /// 单个窗口的根视图：应用锁 / 隐私遮罩 / scenePhase 都是每窗口独立，
 /// 共享状态经 environmentObject 下发。
 struct WindowRootView: View {
@@ -30,16 +37,32 @@ struct WindowRootView: View {
     @State private var showPrivacyCover = false
     @State private var sceneID: String?
     @State private var windowIntent: WindowIntent?
+    /// 应用锁未解锁时暂存外部动作，解锁后才确认处理，
+    /// 防锁屏下被外部链接触发连接；带过期，隔太久解锁不执行。
+    @State private var deferredAction: PendingTerminalAction?
+    /// 待用户确认的外部动作（深链/快捷指令/小组件）：
+    /// 确认框明示目标主机、端点、来源与命令，确认后才派发。
+    @State private var pendingActionConfirm: PendingActionConfirmItem?
+    @State private var showPendingExpired = false
+    @State private var clipboardClearWorkItem: DispatchWorkItem?
+    @State private var updateCheckInFlight = false
+    /// 前台 Intent 待办轮询：App 已在前台时快捷指令写入
+    /// 待办不会触发 scenePhase/onAppear，靠 1 秒轮询消费
+    ///（仅 key scene + 已解锁时真正消费，见 consumePendingAction）。
+    private static let pendingPollTimer = Timer.publish(
+        every: 1, on: .main, in: .common).autoconnect()
     /// 全局一次性初始化（字体/签名提醒/查更新/会话恢复）只跑首个窗口。
     private static var didGlobalSetup = false
 
     var body: some View {
         ZStack {
+            // 切语言不重建根视图：旧实现 .id(effectiveCode) 会
+            // 销毁导航栈/Tab/终端状态把用户踢回主机列表；
+            // LanguageManager 是 ObservableObject，文案自动刷新。
             RootView(sceneID: sceneID, windowIntent: $windowIntent)
                 .environmentObject(state)
                 .environmentObject(sessions)
                 .environmentObject(languageManager)
-                .id(languageManager.effectiveCode)
             if state.settings.appLockEnabled && !unlocked {
                 AppLockView {
                     unlocked = true
@@ -57,6 +80,15 @@ struct WindowRootView: View {
             }
             .frame(width: 0, height: 0)
         }
+        .alert(item: $pendingActionConfirm) { item in
+            pendingActionAlert(item.action)
+        }
+        .alert(isPresented: $showPendingExpired) {
+            Alert(title: Text(languageManager.t("common.error")),
+                  message: Text(languageManager.t("pending.action.expired")),
+                  dismissButton: .default(
+                    Text(languageManager.t("common.ok"))))
+        }
         .onAppear {
             L10n.manager = languageManager
             languageManager.language = state.settings.language
@@ -66,35 +98,77 @@ struct WindowRootView: View {
                 Self.didGlobalSetup = true
                 FontImporter.registerSavedFonts()
                 SigningExpiry.notifyIfNeeded(settings: state.settings)
-                if state.settings.autoCheckUpdatesEnabled {
-                    checkUpdatesInBackground()
-                }
                 // 项18：恢复会话列表（只建已断开占位，不自动连接/执行）。
                 sessions.restoreSessions(state: state)
             }
-            consumePendingAction()
             if !state.settings.appLockEnabled { unlocked = true }
+            checkUpdatesInBackground()
+            consumePendingAction()
             claimWindowIntent()
         }
         .onOpenURL { url in
             handleDeepLink(url)
         }
+        .onReceive(Self.pendingPollTimer) { _ in
+            consumePendingAction()
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIApplication.didBecomeActiveNotification)) { _ in
+            consumePendingAction()
+            claimWindowIntent()
+        }
+        .onChange(of: unlocked) { isUnlocked in
+            if isUnlocked {
+                if let action = deferredAction {
+                    deferredAction = nil
+                    presentPendingAction(action)
+                }
+                consumePendingAction()
+            }
+        }
         .onChange(of: intentStore.revision) { _ in
             claimWindowIntent()
         }
+        .onChange(of: state.settings.language) { language in
+            // 切语言即时同步且不重建导航（见上方 RootView 说明）。
+            languageManager.language = language
+            SharedSettings.setLanguage(language)
+        }
+        .onChange(of: state.settings) { settings in
+            sessions.applySettingsChange(state: state)
+            if !settings.keepScreenAwake {
+                TerminalAwakeCounter.shared.reset()
+            }
+            if !settings.appLockEnabled { unlocked = true }
+            if settings.autoCheckUpdatesEnabled {
+                checkUpdatesInBackground()
+            }
+            if scenePhase == .background {
+                scheduleClipboardClear()
+            } else {
+                cancelClipboardClear()
+            }
+        }
         .onChange(of: scenePhase) { phase in
             switch phase {
-            case .background, .inactive:
+            case .background:
                 showPrivacyCover = true
-                if phase == .background, state.settings.appLockEnabled {
+                if state.settings.appLockEnabled {
                     unlocked = false
                 }
                 scheduleClipboardClear()
                 // 项18：进后台立即落盘恢复快照，防被杀丢最近输出。
                 sessions.scheduleRestoreSave(immediate: true)
+            case .inactive:
+                showPrivacyCover = true
             case .active:
                 showPrivacyCover = false
+                // 回前台取消剪贴板清除计时（用户正在使用不误清），
+                // 并消费前台期间到达的 Intent 待办、按期查更新。
+                cancelClipboardClear()
                 consumePendingAction()
+                claimWindowIntent()
+                checkUpdatesInBackground()
             @unknown default:
                 break
             }
@@ -107,9 +181,31 @@ struct WindowRootView: View {
         }
     }
 
-    /// 自动查更新（默认关）：发现新版发本地通知，同版本只提醒一次。
+    /// 本窗口是否为 key scene（多窗口时待办只由 key 窗口消费，
+    /// 确认框不弹到后台窗口）。
+    private var isKeyScene: Bool {
+        guard let sceneID else { return false }
+        return UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .contains {
+                $0.session.persistentIdentifier == sceneID
+                    && $0.windows.contains { $0.isKeyWindow }
+            }
+    }
+
+    /// 自动查更新（默认关）：开启时/回前台时按 6 小时间隔检查，
+    /// 发现新版发本地通知，同版本只提醒一次；在途去重。
     private func checkUpdatesInBackground() {
+        guard state.settings.autoCheckUpdatesEnabled,
+              !updateCheckInFlight else { return }
+        let lastKey = "freeshell.lastUpdateCheckAt"
+        let last = UserDefaults.standard.double(forKey: lastKey)
+        guard Date().timeIntervalSince1970 - last > 6 * 3600 else { return }
+        UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                  forKey: lastKey)
+        updateCheckInFlight = true
         Task {
+            defer { updateCheckInFlight = false }
             guard let release = try? await UpdateChecker.check() else { return }
             let key = "freeshell.notifiedUpdateVersion"
             guard UserDefaults.standard.string(forKey: key) != release.version
@@ -121,8 +217,13 @@ struct WindowRootView: View {
         }
     }
 
-    /// 快捷指令/控制中心待执行动作：连接指定主机（可带命令）。
+    /// 快捷指令/控制中心/小组件待执行动作：绑定主机与来源、
+    /// 先确认再派发。应用锁未解锁/非 key 窗口/已有确认框时
+    /// 不消费（待办留在共享区，解锁/切回后由轮询再处理）。
     private func consumePendingAction() {
+        if state.settings.appLockEnabled && !unlocked { return }
+        guard scenePhase == .active, isKeyScene,
+              pendingActionConfirm == nil else { return }
         // 小组件/Live Activity 断开待办优先：只断开，绝不误连。
         if let action = LiveActivityManager.shared.consumePendingWidgetAction(),
            action.kind == .disconnect,
@@ -132,35 +233,102 @@ struct WindowRootView: View {
             return
         }
         guard let action = SharedSettings.consumePendingAction(),
-              let uuid = UUID(uuidString: action.hostID) else { return }
-        state.pendingCommand = action.command
-        state.pendingDeepLinkHostID = uuid
+              let uuid = UUID(uuidString: action.hostID),
+              state.host(id: uuid) != nil else { return }
+        let command = action.command.flatMap {
+            $0.isEmpty ? nil : String($0.prefix(8192))
+        }
+        presentPendingAction(PendingTerminalAction(
+            hostID: uuid, command: command, source: .external))
     }
 
     private func handleDeepLink(_ url: URL) {
-        // freeshell://host/<uuid>、connect/<uuid>，或 run/<uuid>?command=…（低版本小组件片段）
+        // freeshell://host/<uuid>、connect/<uuid>，或 run/<uuid>?command=…
         guard url.scheme == "freeshell" else { return }
         let parts = url.pathComponents.filter { $0 != "/" }
+        guard let last = parts.last, let uuid = UUID(uuidString: last),
+              state.host(id: uuid) != nil else { return }
+        var command: String?
         if url.host == "run",
-           let command = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+           let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                .queryItems?.first(where: { $0.name == "command" })?.value,
-           !command.isEmpty {
-            state.pendingCommand = command
+           !value.isEmpty {
+            command = String(value.prefix(8192))
         }
-        if let last = parts.last, let uuid = UUID(uuidString: last) {
-            state.pendingDeepLinkHostID = uuid
+        let action = PendingTerminalAction(hostID: uuid, command: command,
+                                           source: .deepLink)
+        if state.settings.appLockEnabled && !unlocked {
+            deferredAction = action
+            return
         }
+        presentPendingAction(action)
     }
 
+    /// 呈现外部动作确认：过期/主机已删直接丢弃并提示，
+    /// 不静默执行也不静默吞掉。
+    private func presentPendingAction(_ action: PendingTerminalAction) {
+        guard !action.isExpired(), state.host(id: action.hostID) != nil else {
+            showPendingExpired = true
+            return
+        }
+        pendingActionConfirm = PendingActionConfirmItem(action: action)
+    }
+
+    private func pendingActionAlert(_ action: PendingTerminalAction) -> Alert {
+        let host = state.host(id: action.hostID)
+        let hostName = host.map {
+            $0.name.isEmpty ? $0.hostname : $0.name
+        } ?? action.hostID.uuidString
+        let endpoint = host.map { "\($0.hostname):\($0.port)" } ?? "-"
+        let source = languageManager.t(
+            "deeplink.source.\(action.source.rawValue)")
+        let message: String
+        if let command = action.command, !command.isEmpty {
+            message = languageManager.tf(
+                "deeplink.confirm.command.message",
+                hostName, endpoint, source, command)
+        } else {
+            message = languageManager.tf(
+                "deeplink.confirm.message", hostName, endpoint, source)
+        }
+        return Alert(
+            title: Text(languageManager.t("deeplink.confirm.title")),
+            message: Text(message),
+            primaryButton: .default(
+                Text(languageManager.t("common.confirm"))) {
+                // 确认时复核过期与主机绑定（确认框停留期间可能过期/删主机）。
+                guard action.isValid(for: action.hostID),
+                      state.host(id: action.hostID) != nil else {
+                    showPendingExpired = true
+                    return
+                }
+                state.pendingCommand = action.command
+                state.pendingDeepLinkHostID = action.hostID
+            },
+            secondaryButton: .cancel(
+                Text(languageManager.t("common.cancel"))))
+    }
+
+    /// 剪贴板自动清除：只在进后台时计时，回前台/改设置取消
+    /// 旧计时重排；清除前校验 changeCount，用户新复制不误清。
     private func scheduleClipboardClear() {
+        cancelClipboardClear()
         let seconds = state.settings.clipboardAutoClearSeconds
         guard seconds > 0, UIPasteboard.general.hasStrings else { return }
         let changeCount = UIPasteboard.general.changeCount
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds)) {
+        let workItem = DispatchWorkItem {
             if UIPasteboard.general.changeCount == changeCount {
                 UIPasteboard.general.string = ""
             }
         }
+        clipboardClearWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds),
+                                      execute: workItem)
+    }
+
+    private func cancelClipboardClear() {
+        clipboardClearWorkItem?.cancel()
+        clipboardClearWorkItem = nil
     }
 }
 
@@ -320,6 +488,22 @@ struct SessionsView: View {
                 sessionToOpen = nil
             }
         }
+        .onChange(of: sessions.splitSessionID) { splitID in
+            // 分屏关闭/换会话后焦点不指向不存在的窗格。
+            if splitID == nil {
+                focusedPaneID = nil
+            } else if focusedPaneID != sessions.activeSessionID,
+                      focusedPaneID != splitID {
+                focusedPaneID = sessions.activeSessionID
+            }
+        }
+        .onChange(of: sessions.sessions.count) { _ in
+            if let focusedPaneID,
+               sessions.session(id: focusedPaneID) == nil {
+                self.focusedPaneID = sessions.activeSessionID
+            }
+            sessions.refreshBroadcastState()
+        }
     }
 
     /// 意图打开会话的隐藏导航链接（列表行点击走行内 NavigationLink）。
@@ -328,6 +512,7 @@ struct SessionsView: View {
         if let session = sessions.session(id: selectedSessionID) {
             NavigationLink(
                 destination: TerminalScreen(session: session)
+                    .id(session.id)
                     .environmentObject(state)
                     .environmentObject(sessions)
                     .environmentObject(lm),
@@ -345,7 +530,13 @@ struct SessionsView: View {
     @ViewBuilder
     private var broadcastToggle: some View {
         if sessions.sessions.count > 1 {
-            Button(action: { sessions.broadcastEnabled.toggle() }) {
+            Button(action: {
+                if sessions.broadcastEnabled {
+                    sessions.broadcastEnabled = false
+                } else if sessions.broadcastTargetCount >= 2 {
+                    sessions.broadcastEnabled = true
+                }
+            }) {
                 HStack(spacing: 4) {
                     Image(systemName: "antenna.radiowaves.left.and.right")
                     if sessions.broadcastEnabled {
@@ -402,7 +593,9 @@ struct SessionsView: View {
             }
         }
         .onAppear {
-            if focusedPaneID == nil { focusedPaneID = primary.id }
+            if focusedPaneID != primary.id, focusedPaneID != secondary.id {
+                focusedPaneID = primary.id
+            }
         }
     }
 
@@ -411,7 +604,11 @@ struct SessionsView: View {
                        showsKeyboardBar: TerminalKeyboardBarVisibility
                            .splitPaneShowsKeyboardBar(
                                focusedPaneID: focusedPaneID,
-                               paneID: session.id))
+                               paneID: session.id),
+                       paneID: session.id,
+                       isFocusedPane: focusedPaneID == nil
+                           || focusedPaneID == session.id)
+            .id(session.id)
             .environmentObject(state).environmentObject(sessions)
             .environmentObject(lm)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -440,38 +637,16 @@ struct SessionsView: View {
             }
             ForEach(sessions.sessions) { session in
                 NavigationLink(destination: TerminalScreen(session: session)
+                                .id(session.id)
                                 .environmentObject(state)
                                 .environmentObject(sessions)
                                 .environmentObject(lm)) {
-                    HStack(spacing: 10) {
-                        Circle()
-                            .fill(session.state == .connected ? Color.green : Color.orange)
-                            .frame(width: 9, height: 9)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(session.host.name.isEmpty
-                                 ? session.host.hostname : session.host.name)
-                            Text(session.title).font(.caption)
-                                .foregroundColor(.secondary).lineLimit(1)
-                            if let directory = session.currentDirectory {
-                                Text(directory).font(.caption2)
-                                    .foregroundColor(.secondary).lineLimit(1)
-                            }
-                            if session.restoredPendingReconnect {
-                                Text(lm.t("session.restore.badge"))
-                                    .font(.caption2.bold())
-                                    .foregroundColor(.orange)
-                            }
-                        }
-                        Spacer()
-                        if sessions.splitSessionID == session.id {
-                            Image(systemName: "rectangle.split.2x1")
-                                .foregroundColor(.accentColor)
-                        }
-                        if session.state == .connected, let ms = session.latencyMs {
-                            Text("\(Int(ms.rounded())) ms")
-                                .font(.caption2).foregroundColor(.secondary)
-                        }
-                    }
+                    // 行视图单独观察会话：状态点/延迟/标题/目录
+                    // 随会话 @Published 即时刷新，不等列表重建。
+                    SessionRowView(session: session,
+                                   isSplit: sessions.splitSessionID == session.id)
+                        .environmentObject(state)
+                        .environmentObject(lm)
                 }
                 .contextMenu {
                     if session.state != .connected {
@@ -520,6 +695,53 @@ struct SessionsView: View {
     }
 }
 
+struct SessionRowView: View {
+    @EnvironmentObject var state: AppState
+    @EnvironmentObject var lm: LanguageManager
+    @ObservedObject var session: TerminalSession
+    var isSplit: Bool
+
+    var body: some View {
+        let liveHost = state.host(id: session.host.id) ?? session.host
+        HStack(spacing: 10) {
+            Circle()
+                .fill(session.state == .connected ? Color.green : Color.orange)
+                .frame(width: 9, height: 9)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(liveHost.name.isEmpty
+                     ? liveHost.hostname : liveHost.name)
+                Text(session.title).font(.caption)
+                    .foregroundColor(.secondary).lineLimit(1)
+                if let directory = session.currentDirectory {
+                    Text(directory).font(.caption2)
+                        .foregroundColor(.secondary).lineLimit(1)
+                }
+                if session.restoredPendingReconnect {
+                    Text(lm.t("session.restore.badge"))
+                        .font(.caption2.bold())
+                        .foregroundColor(.orange)
+                }
+                if let pending = session.pendingHostKey {
+                    Text(pending.isExpired
+                         ? lm.t("hostkey.expired")
+                         : lm.t("hostkey.unknown.title"))
+                        .font(.caption2.bold())
+                        .foregroundColor(.orange)
+                }
+            }
+            Spacer()
+            if isSplit {
+                Image(systemName: "rectangle.split.2x1")
+                    .foregroundColor(.accentColor)
+            }
+            if session.state == .connected, let ms = session.latencyMs {
+                Text("\(Int(ms.rounded())) ms")
+                    .font(.caption2).foregroundColor(.secondary)
+            }
+        }
+    }
+}
+
 struct AppLockView: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var lm: LanguageManager
@@ -560,8 +782,9 @@ struct AppLockView: View {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            // 生物识别不可用且无 PIN 时不得自动放行（B02）。
             if KeychainStore.shared.string(for: KeychainStore.pinHashAccount) == nil {
-                onUnlock()
+                errorText = lm.t("lock.unavailable")
             }
             return
         }
@@ -574,12 +797,15 @@ struct AppLockView: View {
     }
 
     private func checkPIN() {
-        let hash = SHA256.hash(data: Data(pin.utf8))
-        let encoded = Data(hash).base64EncodedString()
-        if encoded == KeychainStore.shared.string(for: KeychainStore.pinHashAccount) {
+        switch PinVerifier.verify(pin) {
+        case .success:
             pin = ""
             onUnlock()
-        } else {
+        case .locked(let until):
+            let seconds = max(1, Int(until.timeIntervalSinceNow.rounded()))
+            errorText = lm.tf("settings.pin.locked", seconds)
+            pin = ""
+        case .wrong, .notSet:
             errorText = lm.t("lock.pin.wrong")
             pin = ""
         }

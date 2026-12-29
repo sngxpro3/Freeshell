@@ -11,6 +11,7 @@ struct MonitorView: View {
     @State private var shareURL: URL?
     @State private var editingCard: CustomMonitorCard?
     @State private var showCardEditor = false
+    @State private var actionErrorText: String?
 
     struct DangerAction: Identifiable {
         let id = UUID()
@@ -23,6 +24,12 @@ struct MonitorView: View {
             if let snap = service.snapshot {
                 VStack(spacing: 14) {
                     header(snap)
+                    if service.isStale(state: state) || service.errorText != nil {
+                        Label(service.errorText ?? lm.t("monitor.stale"),
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundColor(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     LazyVGrid(columns: metricColumns, spacing: 12) {
                         MetricCard(title: "CPU",
                                    value: String(format: "%.1f%%", snap.cpuTotalPercent),
@@ -166,6 +173,12 @@ struct MonitorView: View {
                 }
                 .padding(16)
                 .fsContentWidth(900)
+            } else if !service.boundHostMonitorEnabled && !service.isSampling {
+                EmptyStateView(icon: "exclamationmark.triangle",
+                               title: lm.t("ui.monitor.empty.title"),
+                               message: lm.t("monitor.disabled"))
+                    .padding(.top, 48)
+                    .fsContentWidth(560)
             } else if let errorText = service.errorText {
                 EmptyStateView(icon: "exclamationmark.triangle",
                                title: lm.t("ui.monitor.empty.title"),
@@ -211,6 +224,13 @@ struct MonitorView: View {
                   primaryButton: .destructive(Text(lm.t("common.confirm"))) { danger.run() },
                   secondaryButton: .cancel(Text(lm.t("common.cancel"))))
         }
+        .alert(isPresented: Binding(
+            get: { actionErrorText != nil },
+            set: { if !$0 { actionErrorText = nil } })) {
+            Alert(title: Text(lm.t("common.error")),
+                  message: Text(actionErrorText ?? ""),
+                  dismissButton: .default(Text(lm.t("common.ok"))))
+        }
     }
 
 
@@ -239,6 +259,8 @@ struct MonitorView: View {
                             Button(lm.t("common.delete")) {
                                 state.settings.customMonitorCards
                                     .removeAll { $0.id == card.id }
+                                service.pruneCustomCards(validIDs: Set(
+                                    state.settings.customMonitorCards.map { $0.id }))
                                 state.save()
                             }
                         } label: {
@@ -248,6 +270,14 @@ struct MonitorView: View {
                     Text(card.command)
                         .font(.system(.caption2, design: .monospaced))
                         .foregroundColor(.secondary).lineLimit(1)
+                    Text(lm.tf("monitor.custom.interval.effective",
+                               Int(MonitorTiming.customEffectiveInterval(
+                                   base: card.intervalSeconds,
+                                   powerSaving: state.settings.powerSavingEnabled))))
+                        .font(.caption2).foregroundColor(.secondary)
+                    if let cardError = service.customErrors[card.id] {
+                        Text(cardError).font(.caption2).foregroundColor(.red)
+                    }
                     Text(service.customResults[card.id]
                          ?? lm.t("monitor.custom.waiting"))
                         .font(.system(.caption, design: .monospaced))
@@ -298,7 +328,7 @@ struct MonitorView: View {
             try data.write(to: url)
             shareURL = url
         } catch {
-            // 导出失败静默（临时目录写入极少失败），不打扰监控页。
+            actionErrorText = LocalizedErrorText.text(for: error)
         }
     }
 
@@ -359,8 +389,17 @@ struct MonitorView: View {
     private func docker(_ container: DockerContainer, _ action: String) {
         guard let connection else { return }
         let run: () -> Void = {
-            Task { try? await service.dockerAction(
-                connection: connection, containerID: container.id, action: action) }
+            Task {
+                do {
+                    try await service.dockerAction(
+                        connection: connection, containerID: container.id,
+                        action: action)
+                } catch {
+                    await MainActor.run {
+                        actionErrorText = LocalizedErrorText.text(for: error)
+                    }
+                }
+            }
         }
         if action == "start" {
             run()
@@ -372,8 +411,16 @@ struct MonitorView: View {
     private func serviceAction(_ svc: ServiceInfo, _ action: String) {
         guard let connection else { return }
         let run: () -> Void = {
-            Task { try? await service.serviceAction(
-                connection: connection, service: svc.name, action: action) }
+            Task {
+                do {
+                    try await service.serviceAction(
+                        connection: connection, service: svc.name, action: action)
+                } catch {
+                    await MainActor.run {
+                        actionErrorText = LocalizedErrorText.text(for: error)
+                    }
+                }
+            }
         }
         if action == "start" {
             run()

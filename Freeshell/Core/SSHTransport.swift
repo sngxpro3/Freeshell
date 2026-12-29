@@ -200,6 +200,10 @@ enum SSHConnector {
         guard !visited.contains(host.id) else {
             throw FreeshellError.message(L10n.t("error.jump.loop"))
         }
+        guard NetworkEndpointPolicy.isValidPort(host.port),
+              !host.hostname.trimmingCharacters(in: .whitespaces).isEmpty else {
+            throw FreeshellError.message(L10n.t("error.proxy.invalid"))
+        }
         let auth = try CredentialResolver.authMethod(host: host, state: state, passwordOverride: passwordOverride)
         let expected = state.knownHost(hostname: host.hostname, port: host.port)?.fingerprint
         let validator = HostKeyValidatorDelegate(hostname: host.hostname, port: host.port,
@@ -225,7 +229,8 @@ enum SSHConnector {
             if let proxy = host.proxy, !proxy.host.isEmpty {
                 let channel = try await ProxyDialer.dial(proxy: proxy,
                                                          targetHost: host.hostname,
-                                                         targetPort: host.port)
+                                                         targetPort: host.port,
+                                                         hostID: host.id)
                 let client = try await SSHClient.connect(
                     on: channel, authenticationMethod: auth,
                     hostKeyValidator: hostKeyValidator, algorithms: algorithms)
@@ -261,65 +266,223 @@ enum SSHConnector {
 
 /// 经 SOCKS5 / HTTP CONNECT 代理拨号，返回可交给 Citadel 的 NIO Channel。
 enum ProxyDialer {
-    static func dial(proxy: ProxyConfig, targetHost: String, targetPort: Int) async throws -> Channel {
+    /// 代理密码按主机隔离的 Keychain 账号（新）；
+    /// 旧账号按代理 host:port 命名，不同主机共用同一代理时会串密码，
+    /// 读取时回退旧账号并迁移到新账号，写入方应改用本账号。
+    static func proxyPasswordAccount(hostID: UUID) -> String {
+        "proxy-password-host-\(hostID.uuidString)"
+    }
+
+    private static func proxyPassword(hostID: UUID?, proxy: ProxyConfig) -> String {
+        if let hostID {
+            if let password = KeychainStore.shared.string(
+                for: proxyPasswordAccount(hostID: hostID)) {
+                return password
+            }
+            let legacy = KeychainStore.shared.string(
+                for: "proxy-password-\(proxy.host)-\(proxy.port)")
+            if let legacy, !legacy.isEmpty {
+                KeychainStore.shared.set(
+                    legacy, for: proxyPasswordAccount(hostID: hostID))
+                return legacy
+            }
+            return ""
+        }
+        return KeychainStore.shared.string(
+            for: "proxy-password-\(proxy.host)-\(proxy.port)") ?? ""
+    }
+
+    static func dial(proxy: ProxyConfig, targetHost: String, targetPort: Int,
+                     hostID: UUID? = nil) async throws -> Channel {
+        // 端口/主机/类型先校验：非法端口进 UInt8 移位会截断或崩溃，
+        // 未知代理类型不能默默当 SOCKS5。
+        guard NetworkEndpointPolicy.isValidPort(proxy.port),
+              NetworkEndpointPolicy.isValidPort(targetPort),
+              !proxy.host.trimmingCharacters(in: .whitespaces).isEmpty,
+              proxy.host.rangeOfCharacter(
+                from: .whitespacesAndNewlines) == nil,
+              !targetHost.trimmingCharacters(in: .whitespaces).isEmpty,
+              proxy.kind == "socks5" || proxy.kind == "http" else {
+            throw FreeshellError.message(L10n.t("error.proxy.invalid"))
+        }
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let bootstrap = ClientBootstrap(group: group)
             .channelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_REUSEADDR), value: 1)
             .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
             .connectTimeout(.seconds(20))
-        let channel = try await bootstrap.connect(host: proxy.host, port: proxy.port).get()
+        let channel: Channel
         do {
+            channel = try await bootstrap.connect(host: proxy.host,
+                                                  port: proxy.port).get()
+        } catch {
+            group.shutdownGracefully(queue: .global()) { _ in }
+            throw error
+        }
+        channel.closeFuture.whenComplete { _ in
+            group.shutdownGracefully(queue: .global()) { _ in }
+        }
+        // 握手字节流：多读的 leftover（与代理应答同包到达的 SSH
+        // banner）保留并在 Citadel 装好 SSH handler 后重放进 pipeline，
+        // 不再丢弃；握手整体 20 秒超时，防代理假死挂住连接。
+        let stream = ProxyByteStream()
+        do {
+            try await channel.pipeline.addHandler(stream).get()
+            stream.armTimeout(on: channel, seconds: 20)
             if proxy.kind == "http" {
-                try await httpConnect(channel: channel, proxy: proxy, targetHost: targetHost, targetPort: targetPort)
+                try await httpConnect(channel: channel, stream: stream,
+                                      proxy: proxy, targetHost: targetHost,
+                                      targetPort: targetPort, hostID: hostID)
             } else {
-                try await socks5Connect(channel: channel, proxy: proxy, targetHost: targetHost, targetPort: targetPort)
+                try await socks5Connect(channel: channel, stream: stream,
+                                        proxy: proxy, targetHost: targetHost,
+                                        targetPort: targetPort, hostID: hostID)
             }
         } catch {
             try? await channel.close()
             throw error
         }
+        stream.releaseLeftover(on: channel)
         return channel
     }
 
-    private static func readExactly(_ channel: Channel, count: Int) async throws -> [UInt8] {
-        // 用一次性 handler 收集字节；代理握手阶段数据量小
-        let promise = channel.eventLoop.makePromise(of: [UInt8].self)
-        let handler = ByteCollector(count: count, promise: promise)
-        try await channel.pipeline.addHandler(handler).get()
-        defer { _ = channel.pipeline.removeHandler(handler) }
-        return try await promise.futureResult.get()
-    }
-
-    private final class ByteCollector: ChannelInboundHandler, RemovableChannelHandler {
+    /// 代理握手字节流 handler：缓冲全部入站字节供 readExactly 消费，
+    /// 握手后把 leftover 按序重放给下游 SSH handler 再自移除。
+    private final class ProxyByteStream: ChannelInboundHandler,
+                                         RemovableChannelHandler {
         typealias InboundIn = ByteBuffer
+        typealias OutboundOut = ByteBuffer
         private var buffer: [UInt8] = []
-        private let count: Int
-        private let promise: EventLoopPromise<[UInt8]>
-        private var done = false
-        init(count: Int, promise: EventLoopPromise<[UInt8]>) {
-            self.count = count
-            self.promise = promise
+        private var waiter: (count: Int, promise: EventLoopPromise<[UInt8]>)?
+        private var failure: Error?
+        private var passthrough = false
+        private var replayed = false
+        private var context: ChannelHandlerContext?
+        private var timeoutTask: Scheduled<Void>?
+        private var replayDeadline: Date?
+
+        func handlerAdded(context: ChannelHandlerContext) {
+            self.context = context
         }
+
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            self.context = context
+            if replayed {
+                context.fireChannelRead(data)
+                return
+            }
             var buf = unwrapInboundIn(data)
             if let bytes = buf.readBytes(length: buf.readableBytes) {
                 buffer.append(contentsOf: bytes)
             }
-            if buffer.count >= count, !done {
-                done = true
-                promise.succeed(Array(buffer.prefix(count)))
-                // 多读的字节属于 SSH 流量，理论上代理握手后服务器不会先说话；丢弃多余部分
+            if passthrough {
+                scheduleReplay()
+            } else {
+                fulfillWaiter()
             }
         }
-        func errorCaught(context: ChannelHandlerContext, error: Error) {
-            if !done { done = true; promise.fail(error) }
-        }
+
         func channelInactive(context: ChannelHandlerContext) {
-            if !done {
-                done = true
-                promise.fail(FreeshellError.message(L10n.t("error.proxy.closed")))
-            }
+            fail(FreeshellError.message(L10n.t("error.proxy.closed")))
             context.fireChannelInactive()
+        }
+
+        func errorCaught(context: ChannelHandlerContext, error: Error) {
+            fail(error)
+            if replayed { context.fireErrorCaught(error) }
+        }
+
+        private func fail(_ error: Error) {
+            if failure == nil { failure = error }
+            if let waiter {
+                self.waiter = nil
+                waiter.promise.fail(error)
+            }
+        }
+
+        private func fulfillWaiter() {
+            guard let waiter, buffer.count >= waiter.count else { return }
+            self.waiter = nil
+            let bytes = Array(buffer.prefix(waiter.count))
+            buffer.removeFirst(waiter.count)
+            waiter.promise.succeed(bytes)
+        }
+
+        func readExactly(on channel: Channel, count: Int) async throws -> [UInt8] {
+            if count == 0 { return [] }
+            let promise = channel.eventLoop.makePromise(of: [UInt8].self)
+            channel.eventLoop.execute { [self] in
+                if let failure {
+                    promise.fail(failure)
+                } else if buffer.count >= count {
+                    let bytes = Array(buffer.prefix(count))
+                    buffer.removeFirst(count)
+                    promise.succeed(bytes)
+                } else if waiter != nil {
+                    promise.fail(FreeshellError.message(
+                        L10n.t("error.proxy.closed")))
+                } else {
+                    waiter = (count, promise)
+                }
+            }
+            return try await promise.futureResult.get()
+        }
+
+        func armTimeout(on channel: Channel, seconds: Int64) {
+            channel.eventLoop.execute { [self] in
+                timeoutTask = channel.eventLoop.scheduleTask(
+                    in: .seconds(seconds)) { [self] in
+                    guard !passthrough else { return }
+                    fail(FreeshellError.message(L10n.t("error.proxy.timeout")))
+                    channel.close(promise: nil)
+                }
+            }
+        }
+
+        /// 握手完成：等 Citadel 把 NIOSSHHandler 装进 pipeline 后，
+        /// 把 leftover 重放给它并移除自身；等待期间新到字节继续
+        /// 按序缓冲，不丢不乱序。超时则直接重放（连接自会失败）。
+        func releaseLeftover(on channel: Channel) {
+            channel.eventLoop.execute { [self] in
+                passthrough = true
+                timeoutTask?.cancel()
+                timeoutTask = nil
+                replayDeadline = Date().addingTimeInterval(25)
+                scheduleReplay()
+            }
+        }
+
+        private func scheduleReplay() {
+            guard passthrough, !replayed, let context else { return }
+            let channel = context.channel
+            channel.pipeline.context(handlerType: NIOSSHHandler.self)
+                .whenComplete { [self] result in
+                    switch result {
+                    case .success:
+                        replay()
+                    case .failure:
+                        if let replayDeadline, Date() > replayDeadline {
+                            replay()
+                        } else {
+                            channel.eventLoop.scheduleTask(
+                                in: .milliseconds(10)) { [self] in
+                                scheduleReplay()
+                            }
+                        }
+                    }
+                }
+        }
+
+        private func replay() {
+            guard !replayed, let context else { return }
+            replayed = true
+            if !buffer.isEmpty {
+                var buf = context.channel.allocator
+                    .buffer(capacity: buffer.count)
+                buf.writeBytes(buffer)
+                buffer.removeAll()
+                context.fireChannelRead(wrapInboundIn(buf))
+            }
+            _ = context.pipeline.removeHandler(self)
         }
     }
 
@@ -329,64 +492,97 @@ enum ProxyDialer {
         try await channel.writeAndFlush(buffer).get()
     }
 
-    private static func socks5Connect(channel: Channel, proxy: ProxyConfig,
-                                      targetHost: String, targetPort: Int) async throws {
+    private static func socks5Connect(channel: Channel, stream: ProxyByteStream,
+                                      proxy: ProxyConfig,
+                                      targetHost: String, targetPort: Int,
+                                      hostID: UUID?) async throws {
         let username = proxy.username
-        let password = KeychainStore.shared.string(for: "proxy-password-\(proxy.host)-\(proxy.port)") ?? ""
+        let password = proxyPassword(hostID: hostID, proxy: proxy)
+        guard NetworkEndpointPolicy.socks5FieldFits(username),
+              NetworkEndpointPolicy.socks5FieldFits(password),
+              NetworkEndpointPolicy.socks5FieldFits(targetHost) else {
+            throw FreeshellError.message(L10n.t("error.proxy.invalid"))
+        }
         let methods: [UInt8] = username.isEmpty ? [0x00] : [0x00, 0x02]
         try await write(channel, [0x05, UInt8(methods.count)] + methods)
-        let greeting = try await readExactly(channel, count: 2)
-        guard greeting[0] == 0x05 else { throw FreeshellError.message(L10n.t("error.proxy.socks5")) }
+        let greeting = try await stream.readExactly(on: channel, count: 2)
+        guard greeting[0] == 0x05, greeting[1] != 0xFF else {
+            throw FreeshellError.message(L10n.t("error.proxy.socks5"))
+        }
         if greeting[1] == 0x02 {
+            guard !username.isEmpty else {
+                throw FreeshellError.message(L10n.t("error.proxy.auth"))
+            }
             let user = Array(username.utf8), pass = Array(password.utf8)
-            try await write(channel, [0x01, UInt8(user.count)] + user + [UInt8(pass.count)] + pass)
-            let auth = try await readExactly(channel, count: 2)
-            guard auth[1] == 0x00 else { throw FreeshellError.message(L10n.t("error.proxy.auth")) }
+            try await write(channel, [0x01, UInt8(user.count)] + user
+                            + [UInt8(pass.count)] + pass)
+            let auth = try await stream.readExactly(on: channel, count: 2)
+            guard auth[0] == 0x01, auth[1] == 0x00 else {
+                throw FreeshellError.message(L10n.t("error.proxy.auth"))
+            }
         } else if greeting[1] != 0x00 {
             throw FreeshellError.message(L10n.t("error.proxy.socks5"))
         }
         var request: [UInt8] = [0x05, 0x01, 0x00]
         if let ipv4 = IPv4Address(targetHost) {
             request += [0x01] + Array(ipv4.rawValue)
+        } else if let ipv6 = IPv6Address(targetHost) {
+            request += [0x04] + Array(ipv6.rawValue)
         } else {
             let hostBytes = Array(targetHost.utf8)
             request += [0x03, UInt8(hostBytes.count)] + hostBytes
         }
         request += [UInt8(targetPort >> 8), UInt8(targetPort & 0xff)]
         try await write(channel, request)
-        let head = try await readExactly(channel, count: 4)
-        guard head[0] == 0x05, head[1] == 0x00 else {
+        let head = try await stream.readExactly(on: channel, count: 4)
+        guard head[0] == 0x05, head[1] == 0x00, head[2] == 0x00 else {
             throw FreeshellError.message(L10n.t("error.proxy.socks5"))
         }
         switch head[3] {
-        case 0x01: _ = try await readExactly(channel, count: 6)
+        case 0x01: _ = try await stream.readExactly(on: channel, count: 6)
         case 0x03:
-            let len = try await readExactly(channel, count: 1)
-            _ = try await readExactly(channel, count: Int(len[0]) + 2)
-        case 0x04: _ = try await readExactly(channel, count: 18)
+            let len = try await stream.readExactly(on: channel, count: 1)
+            _ = try await stream.readExactly(on: channel,
+                                             count: Int(len[0]) + 2)
+        case 0x04: _ = try await stream.readExactly(on: channel, count: 18)
         default: throw FreeshellError.message(L10n.t("error.proxy.socks5"))
         }
     }
 
-    private static func httpConnect(channel: Channel, proxy: ProxyConfig,
-                                    targetHost: String, targetPort: Int) async throws {
-        var request = "CONNECT \(targetHost):\(targetPort) HTTP/1.1\r\nHost: \(targetHost):\(targetPort)\r\n"
+    private static func httpConnect(channel: Channel, stream: ProxyByteStream,
+                                    proxy: ProxyConfig,
+                                    targetHost: String, targetPort: Int,
+                                    hostID: UUID?) async throws {
+        guard let authority = NetworkEndpointPolicy.httpAuthority(
+            host: targetHost, port: targetPort) else {
+            throw FreeshellError.message(L10n.t("error.proxy.invalid"))
+        }
+        let password = proxyPassword(hostID: hostID, proxy: proxy)
+        guard NetworkEndpointPolicy.headerValueIsSafe(proxy.username),
+              NetworkEndpointPolicy.headerValueIsSafe(password) else {
+            throw FreeshellError.message(L10n.t("error.proxy.invalid"))
+        }
+        var request = "CONNECT \(authority) HTTP/1.1\r\nHost: \(authority)\r\n"
         if !proxy.username.isEmpty {
-            let password = KeychainStore.shared.string(for: "proxy-password-\(proxy.host)-\(proxy.port)") ?? ""
-            let token = Data("\(proxy.username):\(password)".utf8).base64EncodedString()
+            let token = Data("\(proxy.username):\(password)".utf8)
+                .base64EncodedString()
             request += "Proxy-Authorization: Basic \(token)\r\n"
         }
         request += "\r\n"
         try await write(channel, Array(request.utf8))
-        // 读到 \r\n\r\n 为止
+        // 读到 \r\n\r\n 为止；多读字节留在 stream 缓冲作 leftover。
         var received: [UInt8] = []
         while received.count < 8192 {
-            let chunk = try await readExactly(channel, count: 1)
+            let chunk = try await stream.readExactly(on: channel, count: 1)
             received.append(contentsOf: chunk)
-            if received.count >= 4, Array(received.suffix(4)) == [13, 10, 13, 10] { break }
+            if received.count >= 4,
+               Array(received.suffix(4)) == [13, 10, 13, 10] { break }
         }
         let text = String(bytes: received, encoding: .utf8) ?? ""
-        guard text.contains(" 200") else {
+        let statusLine = text.split(separator: "\r\n").first.map(String.init) ?? ""
+        let statusCode = statusLine.split(separator: " ")
+            .dropFirst().first.map(String.init)
+        guard statusCode == "200" else {
             throw FreeshellError.message(L10n.t("error.proxy.http"))
         }
     }
