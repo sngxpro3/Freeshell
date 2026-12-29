@@ -522,7 +522,7 @@
 "sftp.edit.highlight.large" = "檔案較大，已關閉醒目提示";
 "sftp.edit.highlight.off" = "關閉醒目提示";
 "sftp.edit.highlight.on" = "開啟醒目提示";
-"sftp.edit.tooLarge" = "檔案超過 512KB，編輯後儲存會截斷，已拒絕開啟編輯";
+"sftp.edit.tooLarge" = "檔案超過編輯上限，已拒絕開啟編輯，避免儲存截斷";
 "sftp.search.empty" = "無結果（或遠端缺少 find/grep）";
 "sftp.search.invalid" = "搜尋關鍵字無效（為空、過長或含換行）";
 "sftp.search.line" = "第 %d 行";
@@ -802,3 +802,13 @@
 "pending.action.expired" = "該動作已過期或主機已不存在。";
 "terminal.input.dropped" = "未連線，輸入未傳送。";
 "lock.unavailable" = "生物辨識不可用且未設定 PIN，此裝置無法解鎖。";
+"settings.sftp.edit.limit" = "SFTP 編輯大小上限：%d MB";
+"settings.sftp.edit.limit.note" = "預設 5 MB，可調 1–20 MB。超過上限的檔案不會開啟編輯，避免儲存截斷；大檔案自動關閉語法高亮。";
+"sftp.edit.tooLarge.detail" = "檔案大小 %@，超過目前編輯上限 %@。可在設定中調高上限（最高 20 MB）後再編輯。";
+"sftp.edit.adjustLimit" = "調整上限";
+"sftp.edit.binary" = "該檔案看起來是二進位檔案，已拒絕開啟編輯，避免損壞內容。";
+"sftp.delete.failed" = "刪除 %@ 失敗：%@";
+"sftp.delete.rootRefused" = "根目錄不能刪除。";
+"sftp.delete.batch.confirm" = "確定刪除選取的 %d 項？目錄將遞迴刪除，此操作不可恢復。";
+"sftp.delete.batch" = "刪除選取（%d）";
+"sftp.delete.stillExists" = "刪除後檔案仍存在，可能權限不足。";

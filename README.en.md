@@ -15,7 +15,7 @@ No account · No subscription · No tracking · Unlimited servers · iOS 14+
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**Current version v1.0.8 (9)** · Developer: 公众号少年歌行pro
+**Current version v1.0.9 (10)** · Developer: 公众号少年歌行pro
 
 📣 Telegram channel [@sngxpost](https://t.me/sngxpost) — releases and updates
 
@@ -223,6 +223,12 @@ A FinalShell-style server status panel on your phone:
 - [ ] v1.0.4: SFTP drag & drop (iOS 16+), highlighted editing, remote search; widget/Live Activity buttons (iOS 17+)
 
 ## 📝 Changelog
+
+### v1.0.9 (10) — 2026-12-30
+
+- SFTP edit limit raised to 5 MB by default, adjustable 1–20 MB in Settings; over-limit files show size and limit with an adjust-and-retry prompt, binary files are refused, large files disable syntax highlighting
+- Fixed ineffective file deletion: UIKit confirmation avoids SwiftUI presentation conflicts, directory deletion checks exit code and verifies removal, failures show reasons; batch delete added, root deletion refused
+- Incremental tree updates after edit/save/rename/create: deletions remove nodes locally with no requests, other changes reload only the parent directory with diff merge and debounce, preserving expansion and scroll position
 
 ### v1.0.8 (9) — 2026-12-29
 

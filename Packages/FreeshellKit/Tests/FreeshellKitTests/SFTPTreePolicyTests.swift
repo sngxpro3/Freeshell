@@ -206,6 +206,59 @@ extension SFTPTreePolicyTests {
                        [0, 1, 2, 3, 5, 6, 7, 8])
     }
 
+    func testEditLimitClampAndExceeds() {
+        XCTAssertEqual(SFTPTransferPolicy.clampedEditLimitMB(0), 1)
+        XCTAssertEqual(SFTPTransferPolicy.clampedEditLimitMB(5), 5)
+        XCTAssertEqual(SFTPTransferPolicy.clampedEditLimitMB(99), 20)
+        XCTAssertEqual(SFTPTransferPolicy.editLimitBytes(mb: 5), 5 * 1024 * 1024)
+        XCTAssertFalse(SFTPTransferPolicy.exceedsEditLimit(
+            fileSize: 5 * 1024 * 1024, limitMB: 5))
+        XCTAssertTrue(SFTPTransferPolicy.exceedsEditLimit(
+            fileSize: 5 * 1024 * 1024 + 1, limitMB: 5))
+        XCTAssertFalse(SFTPTransferPolicy.exceedsEditLimit(
+            fileSize: 600 * 1024, limitMB: 5))
+        XCTAssertTrue(SFTPTransferPolicy.looksBinary(prefix: [65, 0, 66]))
+        XCTAssertFalse(SFTPTransferPolicy.looksBinary(prefix: [65, 66, 10]))
+    }
+
+    func testIncrementalTreeUpdatePolicy() {
+        XCTAssertEqual(SFTPTreeIncrementalPolicy.parentDirectoriesToReload(
+            mutatedPaths: ["/opt/a/f.txt", "/opt/a/g.txt", "/etc/hosts"]),
+            ["/opt/a", "/etc"])
+        XCTAssertEqual(SFTPTreeIncrementalPolicy.parentDirectoriesToReload(
+            mutatedPaths: ["/"]), ["/"])
+        XCTAssertEqual(SFTPTreeIncrementalPolicy.cacheKeysToDropAfterDelete(
+            deletedPath: "/opt/a",
+            cachedKeys: ["/", "/opt", "/opt/a", "/opt/a/b", "/etc"]),
+            ["/opt/a", "/opt/a/b"])
+        let same = SFTPTreeIncrementalPolicy.mergedChildren(
+            old: ["a", "b"], new: ["a", "b"])
+        XCTAssertFalse(same.changed)
+        let diff = SFTPTreeIncrementalPolicy.mergedChildren(
+            old: ["a", "b"], new: ["a", "c"])
+        XCTAssertTrue(diff.changed)
+        XCTAssertEqual(diff.children, ["a", "c"])
+    }
+
+    func testDeletePolicyModesAndExitCode() {
+        XCTAssertEqual(SFTPDeletePolicy.mode(path: "/", isDirectory: true,
+                                             isSymlink: false), .refusedRoot)
+        XCTAssertEqual(SFTPDeletePolicy.mode(path: "/opt/a", isDirectory: true,
+                                             isSymlink: false), .directoryRecursive)
+        XCTAssertEqual(SFTPDeletePolicy.mode(path: "/opt/link", isDirectory: true,
+                                             isSymlink: true), .file)
+        XCTAssertEqual(SFTPDeletePolicy.mode(path: "/opt/f", isDirectory: false,
+                                             isSymlink: false), .file)
+        XCTAssertEqual(SFTPDeletePolicy.currentPathAfterDelete(
+            currentPath: "/opt/a/b", deletedPath: "/opt/a"), "/opt")
+        XCTAssertEqual(SFTPDeletePolicy.currentPathAfterDelete(
+            currentPath: "/etc", deletedPath: "/opt/a"), "/etc")
+        XCTAssertEqual(SFTPDeletePolicy.execExitCode(from: "ok\n__FS_EXIT__:0"), 0)
+        XCTAssertEqual(SFTPDeletePolicy.execExitCode(
+            from: "rm: cannot remove: Permission denied\n__FS_EXIT__:1"), 1)
+        XCTAssertNil(SFTPDeletePolicy.execExitCode(from: "no marker"))
+    }
+
     func testPortAndSocksFieldValidation() {
         XCTAssertTrue(NetworkEndpointPolicy.isValidPort(22))
         XCTAssertFalse(NetworkEndpointPolicy.isValidPort(0))

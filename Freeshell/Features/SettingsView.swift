@@ -251,6 +251,17 @@ struct SettingsView: View {
                         set: { state.settings.osc52ReadEnabled = $0; state.save() }))
                     Text(lm.t("settings.osc52.read.note"))
                         .font(.caption).foregroundColor(.secondary)
+                    Stepper(value: Binding(
+                        get: { state.settings.sftpEditLimitMB },
+                        set: { state.settings.sftpEditLimitMB =
+                            SFTPTransferPolicy.clampedEditLimitMB($0); state.save() }),
+                            in: SFTPTransferPolicy.editLimitMinMB...SFTPTransferPolicy.editLimitMaxMB,
+                            step: 1) {
+                        Text(lm.tf("settings.sftp.edit.limit",
+                                   state.settings.sftpEditLimitMB))
+                    }
+                    Text(lm.t("settings.sftp.edit.limit.note"))
+                        .font(.caption).foregroundColor(.secondary)
                     Toggle(lm.t("settings.inline.images"), isOn: Binding(
                         get: { state.settings.inlineImagesEnabled },
                         set: { state.settings.inlineImagesEnabled = $0; state.save() }))

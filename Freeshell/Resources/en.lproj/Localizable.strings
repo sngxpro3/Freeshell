@@ -522,7 +522,7 @@
 "sftp.edit.highlight.large" = "Large file: highlighting off";
 "sftp.edit.highlight.off" = "Highlight off";
 "sftp.edit.highlight.on" = "Highlight on";
-"sftp.edit.tooLarge" = "File exceeds 512 KB; editing would truncate it, so it wasn't opened";
+"sftp.edit.tooLarge" = "File exceeds the edit limit and was not opened, so saving cannot truncate it";
 "sftp.search.empty" = "No results (or find/grep is missing on the server)";
 "sftp.search.invalid" = "Invalid search text (empty, too long, or contains a newline)";
 "sftp.search.line" = "Line %d";
@@ -803,3 +803,13 @@
 "pending.action.expired" = "This action has expired or its host no longer exists.";
 "terminal.input.dropped" = "Not connected; input was not sent.";
 "lock.unavailable" = "Biometrics unavailable and no PIN is set. Unlock is not possible on this device.";
+"settings.sftp.edit.limit" = "SFTP edit size limit: %d MB";
+"settings.sftp.edit.limit.note" = "Default 5 MB, adjustable 1–20 MB. Files over the limit are not opened for editing, so saving cannot truncate them; large files disable syntax highlighting automatically.";
+"sftp.edit.tooLarge.detail" = "File size %@ exceeds the current edit limit %@. Raise the limit in Settings (up to 20 MB) to edit it.";
+"sftp.edit.adjustLimit" = "Adjust limit";
+"sftp.edit.binary" = "This looks like a binary file, so it was not opened for editing to avoid corrupting it.";
+"sftp.delete.failed" = "Failed to delete %@: %@";
+"sftp.delete.rootRefused" = "The root directory cannot be deleted.";
+"sftp.delete.batch.confirm" = "Delete the %d selected items? Directories are removed recursively. This cannot be undone.";
+"sftp.delete.batch" = "Delete selected (%d)";
+"sftp.delete.stillExists" = "The item still exists after deletion; permission may be insufficient.";

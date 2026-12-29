@@ -228,6 +228,31 @@ public enum SFTPTransferPolicy {
         return receivedBytes == expectedSize
     }
 
+    // MARK: - 编辑上限（v1.0.9：默认 5MB，设置 1–20MB 可调）
+
+    public static let editLimitDefaultMB = 5
+    public static let editLimitMinMB = 1
+    public static let editLimitMaxMB = 20
+
+    /// 钳制用户设置的编辑上限到合理范围，防导入/旧数据写出异常值。
+    public static func clampedEditLimitMB(_ mb: Int) -> Int {
+        min(editLimitMaxMB, max(editLimitMinMB, mb))
+    }
+
+    public static func editLimitBytes(mb: Int) -> Int {
+        clampedEditLimitMB(mb) * 1024 * 1024
+    }
+
+    /// 文件是否超过编辑上限（等于上限可编辑）。
+    public static func exceedsEditLimit(fileSize: UInt64, limitMB: Int) -> Bool {
+        fileSize > UInt64(editLimitBytes(mb: limitMB))
+    }
+
+    /// 二进制粗判：前 8KiB 含 NUL 即视为二进制，不硬开编辑。
+    public static func looksBinary(prefix: [UInt8]) -> Bool {
+        prefix.prefix(8192).contains(0)
+    }
+
     /// 编辑读取是否被上限截断：读满上限且远端还有更多字节，
     /// 或实际读到超过上限（多读一字节探针）即截断，禁止保存。
     public static func editReadIsTruncated(bytesRead: Int, maxBytes: Int,
@@ -254,6 +279,73 @@ public enum SFTPTransferPolicy {
             }
         }
         return result
+    }
+}
+
+// MARK: - 增量树更新纯逻辑（v1.0.9）
+
+public enum SFTPTreeIncrementalPolicy {
+    /// 变更路径需要重拉的父目录集（去重）：只拉直接父目录，
+    /// 不整树重读。根目录自身变更拉 "/"。
+    public static func parentDirectoriesToReload(
+        mutatedPaths: Set<String>) -> Set<String> {
+        Set(mutatedPaths.map {
+            $0 == "/" ? "/" : SFTPTreePolicy.parentPath(of: $0)
+        })
+    }
+
+    /// 删除后需清理的缓存键：被删节点自身 + 其全部后代缓存，
+    /// 祖先与兄弟缓存保留（本地摘节点，零网络请求）。
+    public static func cacheKeysToDropAfterDelete(
+        deletedPath: String, cachedKeys: Set<String>) -> Set<String> {
+        cachedKeys.filter {
+            $0 == deletedPath || $0.hasPrefix(deletedPath + "/")
+        }
+    }
+
+    /// 父目录子项 diff 合并：以新列表为准（增删改），
+    /// 返回合并结果与是否发生变化；无变化时调用方可跳过视图更新，
+    /// 避免整树闪烁。顺序跟随新列表（服务端排序）。
+    public static func mergedChildren<T: Equatable>(
+        old: [T], new: [T]) -> (children: [T], changed: Bool) {
+        (new, old != new)
+    }
+}
+
+// MARK: - 删除策略纯逻辑（v1.0.9）
+
+public enum SFTPDeletePolicy {
+    public enum Mode: Equatable {
+        case file          // 普通文件 / 符号链接本身：SFTP remove
+        case directoryRecursive // 非空目录：exec rm -rf（须明确确认）
+        case refusedRoot   // 根目录永不删
+    }
+
+    public static func mode(path: String, isDirectory: Bool,
+                            isSymlink: Bool) -> Mode {
+        if path == "/" || path.isEmpty { return .refusedRoot }
+        if isDirectory && !isSymlink { return .directoryRecursive }
+        return .file
+    }
+
+    /// 删除后当前目录落点：删的是当前目录或其祖先时退到父目录。
+    public static func currentPathAfterDelete(currentPath: String,
+                                              deletedPath: String) -> String {
+        guard currentPath == deletedPath
+                || currentPath.hasPrefix(deletedPath + "/") else {
+            return currentPath
+        }
+        return SFTPTreePolicy.parentPath(of: deletedPath)
+    }
+
+    /// 解析 exec 尾随退出码标记 __FS_EXIT__:<code>；无标记视为失败，
+    /// 避免 rm 报错被当成功（旧实现丢弃输出正是“删除无效”一环）。
+    public static func execExitCode(from output: String) -> Int? {
+        guard let range = output.range(of: "__FS_EXIT__:", options: .backwards)
+        else { return nil }
+        let tail = output[range.upperBound...]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return Int(tail)
     }
 }
 

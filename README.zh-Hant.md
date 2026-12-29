@@ -15,7 +15,7 @@
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**目前版本 v1.0.8 (9)** · 開發者：公眾號少年歌行pro
+**目前版本 v1.0.9 (10)** · 開發者：公眾號少年歌行pro
 
 📣 Telegram 頻道 [@sngxpost](https://t.me/sngxpost) — 新版本與更新通知
 
@@ -223,6 +223,12 @@ FinalShell 式的伺服器狀態面板，移到手機上：
 - [ ] v1.0.4：SFTP 拖放（iOS 16+）、醒目提示編輯、遠端搜尋點一下定位；小工具/Live Activity 按鈕（iOS 17+）
 
 ## 📝 更新記錄
+
+### v1.0.9 (10) — 2026-12-30
+
+- SFTP 編輯上限預設放開到 5MB，設定中可調 1–20MB；超限彈窗顯示檔案大小與目前上限並可直接調整後重試，二進位檔案拒絕編輯，大檔案自動關閉語法高亮
+- 修復檔案刪除無效：確認彈窗改 UIKit 呈現避開 SwiftUI 多彈窗衝突，目錄刪除檢查結束碼、刪除後驗存活，失敗顯示具體原因；新增批次刪除，根目錄拒絕刪除
+- 檔案修改/儲存/重新命名/新增後目錄樹增量更新：刪除本地摘節點零請求，其餘只重拉單個父目錄 diff 合併並防抖，不整樹閃爍重讀，保留展開狀態與捲動位置
 
 ### v1.0.8 (9) — 2026-12-29
 

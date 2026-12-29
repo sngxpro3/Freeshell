@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 import FreeshellKit
 
 struct SFTPView: View {
@@ -24,7 +25,7 @@ struct SFTPView: View {
     @State private var quickLookURL: URL?
     @State private var selectMode = false
     @State private var selectedPaths: Set<String> = []
-    @State private var deleteTarget: RemoteFile?
+    @State private var editLimitTarget: RemoteFile?
     @State private var editMeta: RemoteFile?
     @State private var editConflict = false
     @State private var editFocusLine: Int?
@@ -49,6 +50,8 @@ struct SFTPView: View {
     @State private var treeExpandingAll = false
     /// 树加载代次：刷新/失效/全部折叠后，迟到的节点加载结果丢弃。
     @State private var treeGeneration = GenerationCounter()
+    /// 增量刷新防抖任务：连续保存/批量操作合并成一次父目录重拉。
+    @State private var treeRefreshTask: Task<Void, Never>?
     /// 传输冲突策略（续传/覆盖/跳过/改名），上传下载共用并记忆。
     @AppStorage("sftp.conflictPolicy") private var conflictPolicyRaw =
         TransferConflictPolicy.resume.rawValue
@@ -140,6 +143,10 @@ struct SFTPView: View {
                         Button(action: downloadSelected) {
                             Label(lm.tf("sftp.download.batch", selectedPaths.count),
                                   systemImage: "arrow.down.doc")
+                        }
+                        Button(action: confirmDeleteSelected) {
+                            Label(lm.tf("sftp.delete.batch", selectedPaths.count),
+                                  systemImage: "trash")
                         }
                     }
                 } label: {
@@ -249,14 +256,6 @@ struct SFTPView: View {
         .sheet(item: $quickLookURL) { url in
             QuickLookPreview(url: url)
         }
-        .alert(item: $deleteTarget) { file in
-            Alert(title: Text(lm.t("common.danger.confirm.title")),
-                  message: Text(lm.tf("sftp.delete.confirm", file.name)),
-                  primaryButton: .destructive(Text(lm.t("common.delete"))) {
-                      Task { await service.delete(file: file) }
-                  },
-                  secondaryButton: .cancel(Text(lm.t("common.cancel"))))
-        }
         .sheet(item: $shareURL) { url in
             ShareSheet(items: [url])
         }
@@ -358,6 +357,9 @@ struct SFTPView: View {
         }
         .sheet(isPresented: $showSearch) {
             searchSheet
+        }
+        .sheet(item: $editLimitTarget) { file in
+            editLimitSheet(file)
         }
         .sheet(isPresented: Binding(get: { previewText != nil },
                                      set: { if !$0 { previewText = nil } })) {
@@ -568,30 +570,50 @@ struct SFTPView: View {
         }
     }
 
-    /// 远端变更（新建/重命名/删除/上传/保存）后失效树缓存：
-    /// 祖先链 + 自身 + 已缓存后代全部清掉，展开中的节点重加载，
-    /// 不再显示旧列表。
+    /// 远端变更后增量更新树（v1.0.9）：不再整树失效重读——
+    /// 删除本地摘节点零请求；修改/保存/重命名/新建只重拉直接
+    /// 父目录并 diff 合并，无变化不触发视图更新。展开状态、
+    /// 滚动位置、当前目录高亮全部保留；连续操作 300ms 防抖合并。
     private func invalidateTreeCache() {
+        let deleted = service.consumeTreeDeletions()
         let mutated = service.consumeTreeInvalidations()
-        guard !mutated.isEmpty else { return }
-        bumpTreeGeneration()
-        var invalidated: Set<String> = []
-        for path in mutated {
-            invalidated.formUnion(SFTPTreePolicy.invalidatedCacheKeys(
-                afterMutating: path,
-                cachedKeys: Set(treeChildren.keys)))
+        guard !deleted.isEmpty || !mutated.isEmpty else { return }
+
+        // 删除：从父目录子项摘除 + 清自身/后代缓存与展开集。
+        for path in deleted {
+            let parent = SFTPTreePolicy.parentPath(of: path)
+            if var siblings = treeChildren[parent] {
+                siblings.removeAll { $0.path == path }
+                treeChildren[parent] = siblings
+            }
+            for key in SFTPTreeIncrementalPolicy.cacheKeysToDropAfterDelete(
+                deletedPath: path, cachedKeys: Set(treeChildren.keys)) {
+                treeChildren.removeValue(forKey: key)
+                treeLoading.remove(key)
+            }
+            treeExpanded = treeExpanded.filter {
+                $0 != path && !$0.hasPrefix(path + "/")
+            }
         }
-        for key in invalidated {
-            treeChildren.removeValue(forKey: key)
-            treeLoading.remove(key)
-        }
-        // 当前目录列表同步进树缓存，避免树与列表不一致。
-        if treeMode {
-            let toReload = treeExpanded.intersection(invalidated)
-            Task {
-                await loadTreeNode("/")
-                for path in toReload.sorted() where path != "/" {
-                    await loadTreeNode(path)
+
+        // 修改类：只重拉已缓存的直接父目录（未缓存的父目录
+        // 本来就不可见，展开时自然懒加载新数据）。
+        let parents = SFTPTreeIncrementalPolicy.parentDirectoriesToReload(
+            mutatedPaths: mutated)
+            .filter { treeChildren[$0] != nil }
+        guard treeMode, !parents.isEmpty else { return }
+        treeRefreshTask?.cancel()
+        treeRefreshTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            for parent in parents.sorted() {
+                guard !Task.isCancelled,
+                      let fresh = await service.treeChildren(at: parent)
+                else { continue }
+                let merged = SFTPTreeIncrementalPolicy.mergedChildren(
+                    old: treeChildren[parent] ?? [], new: fresh)
+                if merged.changed {
+                    treeChildren[parent] = merged.children
                 }
             }
         }
@@ -702,7 +724,7 @@ struct SFTPView: View {
 
     private func fileRow(_ file: RemoteFile) -> some View {
         HStack(spacing: 10) {
-            if selectMode, !file.isDirectory {
+            if selectMode {
                 Image(systemName: selectedPaths.contains(file.path)
                       ? "checkmark.circle.fill" : "circle")
                     .foregroundColor(.accentColor)
@@ -742,7 +764,7 @@ struct SFTPView: View {
             handleDrop(providers, toDirectory: file.path)
         }
         .onTapGesture {
-            if selectMode, !file.isDirectory {
+            if selectMode {
                 if selectedPaths.contains(file.path) {
                     selectedPaths.remove(file.path)
                 } else {
@@ -782,7 +804,7 @@ struct SFTPView: View {
                 chmodText = String(format: "%o", (file.permissions ?? 0o644) & 0o777)
                 chmodTarget = file
             }) { Label("chmod", systemImage: "lock") }
-            Button(action: { deleteTarget = file }) {
+            Button(action: { confirmDelete(file) }) {
                 Label(lm.t("common.delete"), systemImage: "trash")
             }
         }
@@ -831,11 +853,18 @@ struct SFTPView: View {
     }
 
     private func edit(_ file: RemoteFile, focusLine: Int? = nil) {
+        // 超限先弹窗提醒（文件大小/当前上限/调整入口），不静默失败。
+        if SFTPTransferPolicy.exceedsEditLimit(
+            fileSize: file.size, limitMB: state.settings.sftpEditLimitMB) {
+            editLimitTarget = file
+            return
+        }
         Task {
             do {
                 // readTextWithMeta 读满截断即抛错：超限文件只读到
                 // 前半段，打开编辑保存会截断远端，必须拒绝且可见。
-                let result = try await service.readTextWithMeta(file: file)
+                let result = try await service.readTextWithMeta(
+                    file: file, limitMB: state.settings.sftpEditLimitMB)
                 await MainActor.run {
                     editText = result.text
                     editMeta = result.meta
@@ -849,6 +878,102 @@ struct SFTPView: View {
                 }
             }
         }
+    }
+
+    /// 超限提醒 + 调整入口：显示大小与上限，步进 1–20MB 写回设置，
+    /// 调高后可直接重试编辑（与设置页同一字段）。
+    private func editLimitSheet(_ file: RemoteFile) -> some View {
+        NavigationView {
+            Form {
+                Text(lm.tf("sftp.edit.tooLarge.detail",
+                           FreeshellFormat.bytes(file.size),
+                           FreeshellFormat.bytes(UInt64(
+                               SFTPTransferPolicy.editLimitBytes(
+                                   mb: state.settings.sftpEditLimitMB)))))
+                Stepper(value: Binding(
+                    get: { state.settings.sftpEditLimitMB },
+                    set: { state.settings.sftpEditLimitMB =
+                        SFTPTransferPolicy.clampedEditLimitMB($0); state.save() }),
+                        in: SFTPTransferPolicy.editLimitMinMB...SFTPTransferPolicy.editLimitMaxMB,
+                        step: 1) {
+                    Text(lm.tf("settings.sftp.edit.limit",
+                               state.settings.sftpEditLimitMB))
+                }
+                Text(lm.t("settings.sftp.edit.limit.note"))
+                    .font(.caption).foregroundColor(.secondary)
+                Button(lm.t("sftp.edit")) {
+                    editLimitTarget = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        edit(file)
+                    }
+                }
+                .disabled(SFTPTransferPolicy.exceedsEditLimit(
+                    fileSize: file.size,
+                    limitMB: state.settings.sftpEditLimitMB))
+            }
+            .navigationBarTitle(lm.t("sftp.edit.adjustLimit"), displayMode: .inline)
+            .navigationBarItems(trailing: Button(lm.t("common.cancel")) {
+                editLimitTarget = nil
+            })
+        }
+    }
+
+    // MARK: - 删除确认（UIKit 呈现）
+
+    /// 删除确认走 UIKit UIAlertController：本视图同挂多个 SwiftUI
+    /// sheet/alert，.alert(item:) 与之冲突导致点删除无反应（v1.0.8
+    /// 实机“删除无效”主因）。UIKit 从顶层 VC 呈现不受影响。
+    private func confirmDelete(_ file: RemoteFile) {
+        presentDeleteConfirm(
+            message: lm.tf("sftp.delete.confirm", file.name)) {
+            Task { await service.delete(file: file) }
+        }
+    }
+
+    private func confirmDeleteSelected() {
+        var byPath: [String: RemoteFile] = [:]
+        for file in service.files { byPath[file.path] = file }
+        for children in treeChildren.values {
+            for file in children { byPath[file.path] = file }
+        }
+        let targets = selectedPaths.compactMap { byPath[$0] }
+        guard !targets.isEmpty else { return }
+        presentDeleteConfirm(
+            message: lm.tf("sftp.delete.batch.confirm", targets.count)) {
+            selectMode = false
+            selectedPaths = []
+            Task { await service.deleteBatch(files: targets) }
+        }
+    }
+
+    private func presentDeleteConfirm(message: String,
+                                      onConfirm: @escaping () -> Void) {
+        let title = lm.t("common.danger.confirm.title")
+        let deleteTitle = lm.t("common.delete")
+        let cancelTitle = lm.t("common.cancel")
+        // 等 contextMenu/菜单收起动画结束再呈现，避免被吞。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            guard let presenter = Self.topViewController() else { return }
+            let alert = UIAlertController(title: title, message: message,
+                                          preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: cancelTitle, style: .cancel))
+            alert.addAction(UIAlertAction(title: deleteTitle,
+                                          style: .destructive) { _ in
+                onConfirm()
+            })
+            presenter.present(alert, animated: true)
+        }
+    }
+
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        var top = scenes.flatMap { $0.windows }
+            .first { $0.isKeyWindow }?.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        return top
     }
 
     private func saveEdit(file: RemoteFile, force: Bool) {

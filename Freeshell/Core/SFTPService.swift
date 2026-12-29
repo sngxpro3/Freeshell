@@ -63,6 +63,8 @@ final class SFTPService: ObservableObject {
     /// SFTPView 观察版本号后按 SFTPTreePolicy 计算并清理缓存。
     @Published private(set) var treeInvalidationVersion = 0
     private(set) var pendingTreeInvalidations: Set<String> = []
+    /// 待增量摘除的已删除路径：树视图本地移除节点，不重拉目录。
+    private(set) var pendingTreeDeletions: Set<String> = []
 
     private var client: Citadel.SFTPClient?
     private var connection: SSHConnection?
@@ -165,6 +167,19 @@ final class SFTPService: ObservableObject {
     func consumeTreeInvalidations() -> Set<String> {
         let pending = pendingTreeInvalidations
         pendingTreeInvalidations = []
+        return pending
+    }
+
+    @MainActor
+    func noteTreeDeletion(at path: String) {
+        pendingTreeDeletions.insert(path)
+        treeInvalidationVersion += 1
+    }
+
+    @MainActor
+    func consumeTreeDeletions() -> Set<String> {
+        let pending = pendingTreeDeletions
+        pendingTreeDeletions = []
         return pending
     }
 
@@ -296,7 +311,7 @@ final class SFTPService: ObservableObject {
         }
         do {
             try await client.createDirectory(atPath: target)
-            noteTreeMutation(at: currentPath)
+            noteTreeMutation(at: target)
             await reload()
         } catch { errorText = error.localizedDescription }
     }
@@ -326,23 +341,82 @@ final class SFTPService: ObservableObject {
         } catch { errorText = error.localizedDescription }
     }
 
+    /// 删除单个文件/目录。旧实现三处断链导致“点击删除无效”：
+    /// ① client 为 nil 时静默 return；② 目录 rm -rf 丢弃 exec 输出，
+    /// 权限失败也当成功；③ 不验删除结果。现全部显式报错并验存活。
     @MainActor
-    func delete(file: RemoteFile) async {
-        guard let client else { return }
+    @discardableResult
+    func delete(file: RemoteFile) async -> Bool {
+        switch SFTPDeletePolicy.mode(path: file.path,
+                                     isDirectory: file.isDirectory,
+                                     isSymlink: file.isSymlink) {
+        case .refusedRoot:
+            errorText = L10n.t("sftp.delete.rootRefused")
+            return false
+        case .file, .directoryRecursive:
+            break
+        }
+        guard let client, client.isActive else {
+            errorText = L10n.tf("sftp.delete.failed", file.name,
+                                L10n.t("sftp.notconnected"))
+            return false
+        }
         do {
             if file.isDirectory && !file.isSymlink {
-                _ = try await connection?.exec("rm -rf -- \(TerminalSession.shellQuoted(file.path))")
+                guard let connection else {
+                    throw FreeshellError.message(L10n.t("sftp.notconnected"))
+                }
+                let output = try await connection.exec(
+                    "rm -rf -- \(TerminalSession.shellQuoted(file.path)) "
+                    + "2>&1; printf '\\n__FS_EXIT__:%s' \"$?\"")
+                guard SFTPDeletePolicy.execExitCode(from: output) == 0 else {
+                    let detail = output
+                        .components(separatedBy: "__FS_EXIT__").first?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    throw FreeshellError.message(
+                        detail?.isEmpty == false ? detail!
+                            : L10n.t("sftp.delete.stillExists"))
+                }
             } else {
                 // 符号链接只删链接本身，绝不递归进目标。
                 try await client.remove(at: file.path)
             }
-            noteTreeMutation(at: file.path)
-            if currentPath == file.path
-                || currentPath.hasPrefix(file.path + "/") {
-                currentPath = SFTPTreePolicy.parentPath(of: file.path)
+            // 验存活：删后仍在（权限/只读挂载等）必须可见报错。
+            if await remoteMeta(atPath: file.path) != nil {
+                errorText = L10n.tf("sftp.delete.failed", file.name,
+                                    L10n.t("sftp.delete.stillExists"))
+                noteTreeMutation(at: file.path)
+                await reload()
+                return false
             }
+            errorText = nil
+            noteTreeDeletion(at: file.path)
+            currentPath = SFTPDeletePolicy.currentPathAfterDelete(
+                currentPath: currentPath, deletedPath: file.path)
             await reload()
-        } catch { errorText = error.localizedDescription }
+            return true
+        } catch {
+            errorText = L10n.tf("sftp.delete.failed", file.name,
+                                error.localizedDescription)
+            return false
+        }
+    }
+
+    /// 批量删除：逐项执行，失败汇总到 errorText，不中断其余项。
+    @MainActor
+    func deleteBatch(files: [RemoteFile]) async {
+        var failures: [String] = []
+        for file in files {
+            if !(await delete(file: file)) {
+                failures.append(file.name)
+            }
+        }
+        if !failures.isEmpty {
+            errorText = L10n.tf("sftp.delete.failed",
+                                failures.joined(separator: ", "),
+                                L10n.t("sftp.delete.stillExists"))
+        }
+        await reload()
     }
 
     @MainActor
@@ -914,7 +988,7 @@ final class SFTPService: ObservableObject {
                 $0.state = "done"
                 $0.doneBytes = $0.totalBytes
             }
-            noteTreeMutation(at: targetDirectory)
+            noteTreeMutation(at: remotePath)
             await reload()
         } catch {
             errorText = error.localizedDescription
@@ -938,7 +1012,7 @@ final class SFTPService: ObservableObject {
     /// 分块读满到 EOF 或上限+1 字节：单次 read 可能短读，
     /// 只读一次会把大文件误判为完整。truncated 表示远端还有
     /// 未读内容，此时禁止进入编辑保存（会截断远端文件）。
-    func readTextChecked(file: RemoteFile, maxBytes: Int = 512 * 1024)
+    func readTextChecked(file: RemoteFile, maxBytes: Int = SFTPTransferPolicy.editLimitBytes(mb: SFTPTransferPolicy.editLimitDefaultMB))
         async throws -> (text: String, truncated: Bool) {
         guard let client else {
             throw FreeshellError.message(L10n.t("sftp.notconnected"))
@@ -969,17 +1043,33 @@ final class SFTPService: ObservableObject {
         return (String(decoding: result.0, as: UTF8.self), result.1)
     }
 
-    func readText(file: RemoteFile, maxBytes: Int = 512 * 1024) async throws -> String {
+    func readText(file: RemoteFile, maxBytes: Int = SFTPTransferPolicy.editLimitBytes(mb: SFTPTransferPolicy.editLimitDefaultMB)) async throws -> String {
         try await readTextChecked(file: file, maxBytes: maxBytes).text
     }
 
     /// 读取文本并返回打开时的元数据快照，供保存时冲突检测。
     /// 读满截断（远端大于上限）直接抛错，禁止打开编辑后保存截断。
-    func readTextWithMeta(file: RemoteFile) async throws -> (text: String, meta: RemoteFile) {
+    func readTextWithMeta(file: RemoteFile, limitMB: Int = SFTPTransferPolicy.editLimitDefaultMB)
+        async throws -> (text: String, meta: RemoteFile) {
         let meta = await remoteMeta(atPath: file.path) ?? file
-        let checked = try await readTextChecked(file: meta)
+        let limitBytes = SFTPTransferPolicy.editLimitBytes(mb: limitMB)
+        guard !SFTPTransferPolicy.exceedsEditLimit(fileSize: meta.size,
+                                                   limitMB: limitMB) else {
+            throw FreeshellError.message(L10n.tf(
+                "sftp.edit.tooLarge.detail",
+                FreeshellFormat.bytes(meta.size),
+                FreeshellFormat.bytes(UInt64(limitBytes))))
+        }
+        let checked = try await readTextChecked(file: meta, maxBytes: limitBytes)
         guard !checked.truncated else {
-            throw FreeshellError.message(L10n.t("sftp.edit.tooLarge"))
+            throw FreeshellError.message(L10n.tf(
+                "sftp.edit.tooLarge.detail",
+                FreeshellFormat.bytes(meta.size),
+                FreeshellFormat.bytes(UInt64(limitBytes))))
+        }
+        guard !SFTPTransferPolicy.looksBinary(
+            prefix: Array(checked.text.utf8.prefix(8192))) else {
+            throw FreeshellError.message(L10n.t("sftp.edit.binary"))
         }
         return (checked.text, meta)
     }

@@ -522,7 +522,7 @@
 "sftp.edit.highlight.large" = "文件较大，已关闭高亮";
 "sftp.edit.highlight.off" = "关闭高亮";
 "sftp.edit.highlight.on" = "开启高亮";
-"sftp.edit.tooLarge" = "文件超过 512KB，编辑保存会截断，已拒绝打开编辑";
+"sftp.edit.tooLarge" = "文件超过编辑上限，已拒绝打开编辑，避免保存截断";
 "sftp.search.empty" = "无结果（或远端缺少 find/grep）";
 "sftp.search.invalid" = "搜索词无效（为空、过长或含换行）";
 "sftp.search.line" = "第 %d 行";
@@ -803,3 +803,13 @@
 "pending.action.expired" = "该动作已过期或主机已不存在。";
 "terminal.input.dropped" = "未连接，输入未发送。";
 "lock.unavailable" = "生物识别不可用且未设置 PIN，此设备无法解锁。";
+"settings.sftp.edit.limit" = "SFTP 编辑大小上限：%d MB";
+"settings.sftp.edit.limit.note" = "默认 5 MB，可调 1–20 MB。超过上限的文件不会打开编辑，避免保存截断；大文件自动关闭语法高亮。";
+"sftp.edit.tooLarge.detail" = "文件大小 %@，超过当前编辑上限 %@。可在设置中调高上限（最高 20 MB）后再编辑。";
+"sftp.edit.adjustLimit" = "调整上限";
+"sftp.edit.binary" = "该文件看起来是二进制文件，已拒绝打开编辑，避免损坏内容。";
+"sftp.delete.failed" = "删除 %@ 失败：%@";
+"sftp.delete.rootRefused" = "根目录不能删除。";
+"sftp.delete.batch.confirm" = "确定删除选中的 %d 项？目录将递归删除，此操作不可恢复。";
+"sftp.delete.batch" = "删除选中（%d）";
+"sftp.delete.stillExists" = "删除后文件仍存在，可能权限不足。";

@@ -72,6 +72,8 @@ struct AppSettings: Codable, Equatable {
     /// 会话恢复（项18）：被杀/重启后恢复会话列表与回滚快照，默认开。
     /// 快照只存主机/目录/回滚纯文本，不含凭据，不自动连接或执行命令。
     var sessionRestoreEnabled: Bool = true
+    /// SFTP 文本编辑大小上限（MB，默认 5，设置可调 1–20）。
+    var sftpEditLimitMB: Int = SFTPTransferPolicy.editLimitDefaultMB
 
     init() {}
 
@@ -119,6 +121,9 @@ struct AppSettings: Codable, Equatable {
         osc52ReadEnabled = try c.decodeIfPresent(Bool.self, forKey: .osc52ReadEnabled) ?? false
         inlineImagesEnabled = try c.decodeIfPresent(Bool.self, forKey: .inlineImagesEnabled) ?? true
         sessionRestoreEnabled = try c.decodeIfPresent(Bool.self, forKey: .sessionRestoreEnabled) ?? true
+        sftpEditLimitMB = SFTPTransferPolicy.clampedEditLimitMB(
+            try c.decodeIfPresent(Int.self, forKey: .sftpEditLimitMB)
+                ?? SFTPTransferPolicy.editLimitDefaultMB)
     }
 }
 
