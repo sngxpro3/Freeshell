@@ -918,8 +918,8 @@ struct ConnectControlWidget: ControlWidget {
                 Label(L("widget.control.connect"), systemImage: "terminal")
             }
         }
-        .displayName(L("widget.control.connect"))
-        .description(L("widget.control.description"))
+        .displayName(LocalizedStringResource(stringLiteral: L("widget.control.connect")))
+        .description(LocalizedStringResource(stringLiteral: L("widget.control.description")))
     }
 }
 #endif
