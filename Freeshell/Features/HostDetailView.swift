@@ -11,6 +11,7 @@ struct HostDetailView: View {
     @State private var connecting = false
     @State private var errorText: String?
     @State private var showDeployKey = false
+    @State private var showDiagnostics = false
     @StateObject private var sftp = SFTPService()
     @StateObject private var monitor = MonitorService()
     @StateObject private var forwarding = ForwardingService()
@@ -44,6 +45,9 @@ struct HostDetailView: View {
             }
         }
         .navigationBarTitle(host.name.isEmpty ? host.hostname : host.name, displayMode: .inline)
+        .navigationBarItems(trailing: Button(action: { showDiagnostics = true }) {
+            Image(systemName: "waveform.path.ecg")
+        })
         .onAppear {
             if let existing = sessions.sessions.first(where: { $0.host.id == host.id }) {
                 session = existing
@@ -63,6 +67,10 @@ struct HostDetailView: View {
         }
         .sheet(isPresented: $showDeployKey) {
             DeployKeyView(host: host)
+                .environmentObject(state).environmentObject(lm)
+        }
+        .sheet(isPresented: $showDiagnostics) {
+            DiagnosticsView(host: host)
                 .environmentObject(state).environmentObject(lm)
         }
         .alert(isPresented: Binding(get: { errorText != nil },
@@ -106,6 +114,9 @@ struct HostDetailView: View {
                 Label(lm.t("deploykey.title"), systemImage: "key")
             }
             .disabled(connecting)
+            Button(action: { showDiagnostics = true }) {
+                Label(lm.t("diag.title"), systemImage: "waveform.path.ecg")
+            }
             Spacer()
         }
         .padding(.top, 60)
@@ -168,6 +179,8 @@ struct HostDetailView: View {
     }
 }
 
+/// 转发管理器（项8）：统一列表显示类型、启停开关、运行状态、
+/// 失败原因与流量统计；远程转发明确禁用并说明。
 struct ForwardView: View {
     @EnvironmentObject var lm: LanguageManager
     var host: HostProfile
@@ -181,41 +194,110 @@ struct ForwardView: View {
                                title: lm.t("forward.empty.title"),
                                message: lm.t("forward.empty.message"))
             }
-            ForEach(host.forwards) { rule in
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(summary(rule)).font(.body)
-                        Text(rule.kind == "remote" ? lm.t("forward.remote.unsupported") : lm.t("forward.hint"))
-                            .font(.caption).foregroundColor(.secondary)
-                    }
-                    Spacer()
-                    if service.activeRuleIDs.contains(rule.id) {
-                        Button(lm.t("forward.stop")) {
-                            Task { await service.stop(rule: rule) }
-                        }
-                        .foregroundColor(.red)
-                    } else {
-                        Button(lm.t("forward.start")) {
-                            if let connection {
-                                Task { await service.start(rule: rule, connection: connection) }
-                            }
-                        }
-                        .disabled(connection == nil || rule.kind == "remote")
+            if !host.forwards.isEmpty {
+                Section(footer: Text(lm.t("forward.hint"))) {
+                    ForEach(host.forwards) { rule in
+                        ruleRow(rule)
                     }
                 }
-            }
-            if let error = service.errorText {
-                Text(error).font(.caption).foregroundColor(.red)
             }
         }
         .listStyle(InsetGroupedListStyle())
     }
 
+    @ViewBuilder
+    private func ruleRow(_ rule: ForwardRule) -> some View {
+        let ruleState = service.state(for: rule)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(statusColor(ruleState.status))
+                    .frame(width: 9, height: 9)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(summary(rule)).font(.body)
+                    Text(statusText(rule, ruleState))
+                        .font(.caption)
+                        .foregroundColor(ruleState.status == .failed ? .red : .secondary)
+                }
+                Spacer()
+                if ruleState.status == .starting {
+                    ProgressView()
+                }
+                Toggle("", isOn: Binding(
+                    get: { ruleState.status == .running || ruleState.status == .starting },
+                    set: { on in
+                        if on {
+                            if let connection {
+                                Task { await service.start(rule: rule, connection: connection) }
+                            }
+                        } else {
+                            Task { await service.stop(rule: rule) }
+                        }
+                    }))
+                    .labelsHidden()
+                    .disabled(rule.kind == "remote"
+                              || ruleState.status == .starting
+                              || (connection == nil && ruleState.status != .running))
+            }
+            if rule.kind == "remote" {
+                Text(lm.t("forward.remote.unsupported"))
+                    .font(.caption).foregroundColor(.orange)
+            } else {
+                Text(statsText(ruleState.stats))
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(.secondary)
+                if let error = ruleState.errorText, !error.isEmpty {
+                    Text(error).font(.caption).foregroundColor(.red)
+                }
+                if ruleState.stats.totalConnections > 0 || ruleState.errorText != nil {
+                    Button(lm.t("fwd.stats.reset")) {
+                        service.resetStats(rule: rule)
+                    }
+                    .font(.caption)
+                }
+            }
+            if connection == nil, rule.kind != "remote", ruleState.status != .running {
+                Text(lm.t("fwd.needsConnection"))
+                    .font(.caption).foregroundColor(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func statusColor(_ status: ForwardRunStatus) -> Color {
+        switch status {
+        case .running: return .green
+        case .starting: return .orange
+        case .failed: return .red
+        case .stopped: return .gray
+        }
+    }
+
+    private func statusText(_ rule: ForwardRule, _ ruleState: ForwardRuleState) -> String {
+        if rule.kind == "remote" { return lm.t("fwd.status.disabled") }
+        switch ruleState.status {
+        case .running: return lm.t("fwd.status.running")
+        case .starting: return lm.t("fwd.status.starting")
+        case .stopped: return lm.t("fwd.status.stopped")
+        case .failed: return lm.t("fwd.status.failed")
+        }
+    }
+
+    private func statsText(_ stats: ForwardStats) -> String {
+        lm.tf("fwd.stats.line",
+              stats.totalConnections, stats.activeConnections, stats.failedConnections,
+              Self.formatBytes(stats.bytesUp), Self.formatBytes(stats.bytesDown))
+    }
+
+    private static func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary)
+    }
+
     private func summary(_ rule: ForwardRule) -> String {
         switch rule.kind {
-        case "local": return "\(lm.t("forward.local")) \(rule.bindHost):\(rule.bindPort) → \(rule.targetHost):\(rule.targetPort)"
-        case "dynamic": return "\(lm.t("forward.dynamic")) \(rule.bindHost):\(rule.bindPort)"
-        case "remote": return "\(lm.t("forward.remote")) \(rule.bindPort) → \(rule.targetHost):\(rule.targetPort)"
+        case "local": return "\(lm.t("fwd.type.local")) \(rule.bindHost):\(rule.bindPort) → \(rule.targetHost):\(rule.targetPort)"
+        case "dynamic": return "\(lm.t("fwd.type.socks5")) \(rule.bindHost):\(rule.bindPort)"
+        case "remote": return "\(lm.t("fwd.type.remote")) \(rule.bindPort) → \(rule.targetHost):\(rule.targetPort)"
         default: return rule.kind
         }
     }

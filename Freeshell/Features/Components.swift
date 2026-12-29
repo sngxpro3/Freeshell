@@ -60,6 +60,131 @@ struct TerminalTheme: Identifiable, Equatable {
     }
 }
 
+
+// MARK: - 统一设计语言（主机 / 设置 / 监控共用，iOS 14 兼容）
+
+/// 全 App 共用的卡片、留白与图标层级常量，避免各页各写一套样式。
+enum FSDesign {
+    static let cornerRadius: CGFloat = 16
+    /// 卡片底色：分组背景之上的次级底色，深浅色自动适配。
+    static var cardBackground: Color { Color(.secondarySystemGroupedBackground) }
+    /// 页面底色（分组灰），与 List/Form 的 insetGrouped 底色一致。
+    static var pageBackground: Color { Color(.systemGroupedBackground) }
+    static var border: Color { Color(.separator).opacity(0.35) }
+}
+
+/// 圆角图标底座：统一图标层级，tint 区分功能类别。
+struct FSIconTile: View {
+    var systemName: String
+    var tint: Color = .accentColor
+    var size: CGFloat = 36
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.28)
+                .fill(tint.opacity(0.14))
+            Image(systemName: systemName)
+                .font(.system(size: size * 0.44, weight: .semibold))
+                .foregroundColor(tint)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// 分组标题：小图标 + 半粗标题，替代默认全大写灰字表头。
+struct FSSectionHeader: View {
+    var title: String
+    var icon: String?
+    var tint: Color = .accentColor
+    var body: some View {
+        HStack(spacing: 6) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.caption).foregroundColor(tint)
+            }
+            Text(title)
+                .font(.subheadline).fontWeight(.semibold)
+                .foregroundColor(.primary)
+            Spacer()
+        }
+        .textCase(nil)
+        .padding(.top, 6)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct FSCardModifier: ViewModifier {
+    var padding: CGFloat = 14
+    func body(content: Content) -> some View {
+        content
+            .padding(padding)
+            .background(FSDesign.cardBackground)
+            .cornerRadius(FSDesign.cornerRadius)
+            .overlay(RoundedRectangle(cornerRadius: FSDesign.cornerRadius)
+                        .stroke(FSDesign.border, lineWidth: 0.5))
+    }
+}
+
+extension View {
+    /// 卡片化：统一内边距、底色、圆角与描边。
+    func fsCard(padding: CGFloat = 14) -> some View {
+        modifier(FSCardModifier(padding: padding))
+    }
+    /// 宽屏（iPad / Duo 展开）限制内容最大宽度并居中，小屏无影响。
+    func fsContentWidth(_ maxWidth: CGFloat = 760) -> some View {
+        frame(maxWidth: maxWidth).frame(maxWidth: .infinity)
+    }
+}
+
+/// 状态小徽标（如延迟 ms、更新时间）。
+struct FSPillBadge: View {
+    var text: String
+    var tint: Color = .accentColor
+    var body: some View {
+        Text(text)
+            .font(.caption2).fontWeight(.semibold)
+            .foregroundColor(tint)
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(tint.opacity(0.13))
+            .cornerRadius(20)
+            .lineLimit(1)
+    }
+}
+
+/// 整行可点的操作卡（首次引导、频道入口等共用）。
+struct FSActionRow: View {
+    var icon: String
+    var tint: Color = .accentColor
+    var title: String
+    var subtitle: String?
+    var action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                FSIconTile(systemName: icon, tint: tint, size: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline).fontWeight(.semibold)
+                        .foregroundColor(.primary)
+                    if let subtitle {
+                        Text(subtitle).font(.caption).foregroundColor(.secondary)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            .padding(12)
+            .background(FSDesign.cardBackground)
+            .cornerRadius(FSDesign.cornerRadius)
+            .overlay(RoundedRectangle(cornerRadius: FSDesign.cornerRadius)
+                        .stroke(FSDesign.border, lineWidth: 0.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+}
+
 struct PercentBar: View {
     var percent: Double
     var color: SwiftUI.Color = .green
@@ -72,7 +197,7 @@ struct PercentBar: View {
                     .frame(width: geo.size.width * CGFloat(min(max(percent, 0), 100)) / 100)
             }
         }
-        .frame(height: 8)
+        .frame(height: 6)
     }
 }
 
@@ -81,21 +206,28 @@ struct MetricCard: View {
     var value: String
     var percent: Double?
     var subtitle: String?
+    var icon: String?
+    var tint: Color = .accentColor
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.caption).foregroundColor(.secondary)
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(title).font(.caption).fontWeight(.semibold)
+                    .foregroundColor(.secondary).lineLimit(1)
+                Spacer()
+                if let icon {
+                    FSIconTile(systemName: icon, tint: tint, size: 26)
+                }
+            }
             Text(value).font(.title3).bold().lineLimit(1).minimumScaleFactor(0.7)
             if let percent {
-                PercentBar(percent: percent)
+                PercentBar(percent: percent, color: tint)
             }
             if let subtitle {
                 Text(subtitle).font(.caption2).foregroundColor(.secondary).lineLimit(2)
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SwiftUI.Color.secondary.opacity(0.08))
-        .cornerRadius(12)
+        .fsCard(padding: 12)
     }
 }
 
@@ -103,14 +235,37 @@ struct EmptyStateView: View {
     var icon: String
     var title: String
     var message: String
+    /// 可选主操作（如清除搜索）；不传则只有图文。
+    var actionTitle: String?
+    var action: (() -> Void)?
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: icon).font(.largeTitle).foregroundColor(.secondary)
-            Text(title).font(.headline)
+        VStack(spacing: 12) {
+            ZStack {
+                Circle().fill(Color.accentColor.opacity(0.12))
+                    .frame(width: 72, height: 72)
+                Image(systemName: icon)
+                    .font(.system(size: 30, weight: .medium))
+                    .foregroundColor(.accentColor)
+            }
+            Text(title).font(.title3).fontWeight(.semibold)
+                .multilineTextAlignment(.center)
             Text(message).font(.subheadline).foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if let actionTitle, let action {
+                Button(action: action) {
+                    Text(actionTitle).font(.subheadline).fontWeight(.semibold)
+                        .padding(.horizontal, 18).padding(.vertical, 9)
+                        .background(Color.accentColor)
+                        .foregroundColor(.white)
+                        .cornerRadius(20)
+                }
+                .buttonStyle(PlainButtonStyle())
+                .padding(.top, 2)
+            }
         }
         .padding(24)
+        .frame(maxWidth: 420)
         .frame(maxWidth: .infinity)
     }
 }

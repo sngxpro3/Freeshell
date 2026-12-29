@@ -4,10 +4,200 @@ import SwiftTerm
 import FreeshellKit
 
 /// 带 ⌘ 快捷键的终端视图：⌘T 新会话、⌘W 关闭、⌘1-9 切会话（外接键盘）。
+/// 另接管：滚动手感调优、OSC 8 链接点按、长按菜单（复制/粘贴/分享/SFTP）、
+/// 查找全部命中高亮覆盖层。选区拖拽手柄为 SwiftTerm 内置（双击选词/三击选行/
+/// 长按 Select 后出现，拖动 start/end 手柄经 panSelectionHandler 扩展选区），
+/// 这里只统一手柄与选区配色，不重复实现。
 final class FreeshellTerminalView: TerminalView {
     var onNewSession: (() -> Void)?
     var onCloseSession: (() -> Void)?
     var onSelectSession: ((Int) -> Void)?
+    /// 长按回调（point 为内容坐标）。SwiftTerm 内置长按菜单只有
+    /// Copy/Paste/Select/Select All，且 showContextMenu 每次清空 menuItems、
+    /// canPerformAction 非 open 无法在应用模块覆写，自定义项（分享/SFTP）
+    /// 塞不进去，故禁用内置长按手势、改由宿主弹菜单；无选区时菜单里
+    /// 的「选择文本」再走 showStandardContextMenu 保留内置选词流程。
+    var onLongPress: ((CGPoint) -> Void)?
+
+    private let searchOverlay = SearchHighlightOverlayView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        configureFeel()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureFeel()
+    }
+
+    private func configureFeel() {
+        // 平滑滚动：TerminalView 本身是 UIScrollView 且按子行偏移绘制。
+        // 减速率介于 .normal(0.998) 与 .fast(0.99) 之间，甩动后更快停稳、
+        // 不易冲过头；方向锁定防斜向漂移；状态栏点按不跳回顶部；
+        // 内容宽恰为 cols×cellW，横向指示条只是噪声，关掉。
+        decelerationRate = UIScrollView.DecelerationRate(rawValue: 0.994)
+        directionalLockEnabled = true
+        scrollsToTop = false
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = true
+        delaysContentTouches = false
+        // OSC 8：默认 linkHighlightMode=.hover 时点按判定要求 hover 高亮
+        // 命中，触屏永远触发不了 requestOpenLink。.always 让显式链接
+        // 常显下划线且点按即开；代价是普通文本 URL（implicit）不再可点
+        // （SwiftTerm 该模式下 implicit 永不通过点按判定），故 linkReporting
+        // 同步收为 .explicit，避免悬停下划线却点不开的假象。
+        linkHighlightMode = .always
+        linkReporting = .explicit
+        selectionHandleColor = .systemBlue
+        // 禁用 SwiftTerm 内置长按（setupGestures 里唯一一个
+        // UILongPressGestureRecognizer），换自有长按走宿主菜单。
+        for recognizer in gestureRecognizers ?? []
+        where recognizer is UILongPressGestureRecognizer {
+            recognizer.isEnabled = false
+        }
+        let longPress = UILongPressGestureRecognizer(
+            target: self, action: #selector(handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.5
+        addGestureRecognizer(longPress)
+        searchOverlay.isUserInteractionEnabled = false
+        searchOverlay.isHidden = true
+        searchOverlay.backgroundColor = .clear
+        addSubview(searchOverlay)
+    }
+
+    @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+        guard recognizer.state == .began else { return }
+        _ = becomeFirstResponder()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        onLongPress?(recognizer.location(in: self))
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        positionSearchOverlay()
+    }
+
+    override var contentOffset: CGPoint {
+        didSet { positionSearchOverlay() }
+    }
+
+    /// 覆盖层只覆盖可视区（frame 跟随 contentOffset），避免回滚很长时
+    /// 整幅内容尺寸的 backing store 爆内存；绘制时按 cell 坐标换算。
+    private func positionSearchOverlay() {
+        guard !searchOverlay.isHidden else { return }
+        // 字号/行列变化后 cell 几何随之更新，高亮不漂移。
+        let size = cellSize
+        if searchOverlay.cellSize != size {
+            searchOverlay.cellSize = size
+            searchOverlay.setNeedsDisplay()
+        }
+        if knownCols > 0 { searchOverlay.cols = knownCols }
+        let frame = CGRect(origin: contentOffset, size: bounds.size)
+        if searchOverlay.frame != frame {
+            searchOverlay.frame = frame
+            searchOverlay.setNeedsDisplay()
+        }
+        if subviews.last !== searchOverlay {
+            bringSubviewToFront(searchOverlay)
+        }
+    }
+
+    /// 最近一次 sizeChanged 的行列数（Coordinator 写入），供精确反推 cell 尺寸。
+    var knownCols = 0
+    var knownRows = 0
+
+    /// cell 尺寸：cellDimension 为 SwiftTerm internal。优先用
+    /// getOptimalFrameSize()（= cellW×cols, cellH×rows）除以已知行列数
+    /// 精确反推——字体推导的微小误差在深回滚处会按行数累积漂移；
+    /// 尚无行列数时才按 computeFontDimensions 同法由字体推导兜底。
+    var cellSize: CGSize {
+        if knownCols > 0, knownRows > 0 {
+            let optimal = getOptimalFrameSize()
+            if optimal.width > 0, optimal.height > 0 {
+                return CGSize(width: optimal.width / CGFloat(knownCols),
+                              height: optimal.height / CGFloat(knownRows))
+            }
+        }
+        let scale = max(window?.screen.scale ?? UIScreen.main.scale, 1)
+        let width = "W".size(withAttributes: [.font: font]).width
+        let height = ceil((font.ascender - font.descender + font.leading) * lineSpacing)
+        return CGSize(width: max(1, (width * scale).rounded() / scale),
+                      height: max(1, ceil(height * scale) / scale))
+    }
+
+    /// 枚举全部命中并高亮。SwiftTerm 无「全部命中位置」公开 API
+    /// （search/findAll 均为 internal），但 findNext 会回绕且把命中写进
+    /// 公开的 selection，故循环 findNext(scrollToResult:false) 记录
+    /// start/end 直到回到起点：用的是其自身 buffer 搜索，位置精确；
+    /// 完整一圈后选区与搜索状态恰好恢复到调用前。记录上限与
+    /// searchMatchSummary 的 1000 一致；超限/超时则恢复选区到起点
+    /// （lastResult 可能陈旧，但下一次 findNext 以当前选区为锚，不受影响）。
+    /// - Returns: 排序后的命中、当前命中 1-based 序号、是否截断。
+    @discardableResult
+    func collectAndHighlightMatches(term: String, limit: Int = 1000)
+        -> (total: Int, current: Int, truncated: Bool) {
+        guard !term.isEmpty else {
+            clearSearchHighlights()
+            return (0, 0, false)
+        }
+        // 锚点必须是真命中（输出刷新后旧选区可能已错位），否则先跳到
+        // 下一个真命中作为起点；无命中则清高亮。
+        let anchorIsMatch = hasActiveSelection
+            && selection.getSelectedText().lowercased() == term.lowercased()
+        if !anchorIsMatch {
+            guard findNext(term, scrollToResult: false) else {
+                clearSearchHighlights()
+                return (0, 0, false)
+            }
+        }
+        let initial = (start: selection.start, end: selection.end)
+        var matches: [(start: Position, end: Position)] = [initial]
+        var truncated = false
+        var completedCycle = false
+        let deadline = Date().addingTimeInterval(0.3)
+        var iterations = 0
+        while iterations < 20000 {
+            iterations += 1
+            guard findNext(term, scrollToResult: false) else { break }
+            let match = (start: selection.start, end: selection.end)
+            if match.start == initial.start && match.end == initial.end {
+                completedCycle = true
+                break
+            }
+            if matches.count < limit {
+                matches.append(match)
+            } else {
+                truncated = true
+            }
+            if iterations % 64 == 0 && Date() > deadline { break }
+        }
+        if !completedCycle {
+            // 未走完一圈（截断/超时/异常）：选区恢复到起点，
+            // 高亮只画已枚举部分。
+            truncated = true
+            setSelectionRange(start: initial.start, end: initial.end)
+        }
+        let sorted = matches.sorted {
+            ($0.start.row, $0.start.col) < ($1.start.row, $1.start.col)
+        }
+        let current = (sorted.firstIndex {
+            $0.start == initial.start && $0.end == initial.end
+        } ?? 0) + 1
+        searchOverlay.matches = sorted
+        searchOverlay.currentStart = initial.start
+        searchOverlay.cellSize = cellSize
+        searchOverlay.cols = max(1, Int((contentSize.width / cellSize.width).rounded()))
+        searchOverlay.isHidden = sorted.isEmpty
+        positionSearchOverlay()
+        searchOverlay.setNeedsDisplay()
+        return (sorted.count, current, truncated)
+    }
+
+    func clearSearchHighlights() {
+        searchOverlay.matches = []
+        searchOverlay.isHidden = true
+    }
 
     override var keyCommands: [UIKeyCommand]? {
         var commands = super.keyCommands ?? []
@@ -31,6 +221,42 @@ final class FreeshellTerminalView: TerminalView {
     }
 }
 
+/// 查找命中高亮覆盖层：按 buffer cell 坐标绘制，当前命中更深一档，
+/// 其余命中半透明黄。只画与可视行相交的命中。
+final class SearchHighlightOverlayView: UIView {
+    var matches: [(start: Position, end: Position)] = []
+    var currentStart: Position?
+    var cellSize = CGSize(width: 1, height: 1)
+    var cols = 80
+
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext(),
+              cellSize.width > 0, cellSize.height > 0 else { return }
+        // frame.origin 即 contentOffset，内容坐标减去它得本地坐标。
+        let offset = frame.origin
+        let firstRow = Int(offset.y / cellSize.height) - 1
+        let lastRow = Int((offset.y + bounds.height) / cellSize.height) + 1
+        for match in matches where match.end.row >= firstRow && match.start.row <= lastRow {
+            let isCurrent = match.start == currentStart
+            context.setFillColor((isCurrent
+                ? UIColor.systemOrange.withAlphaComponent(0.55)
+                : UIColor.systemYellow.withAlphaComponent(0.38)).cgColor)
+            // 跨行命中逐行画段：首行 start.col→行尾，末行 0→end.col。
+            for row in match.start.row...match.end.row {
+                let fromCol = row == match.start.row ? match.start.col : 0
+                let toCol = row == match.end.row ? match.end.col : cols
+                guard toCol > fromCol else { continue }
+                let cellRect = CGRect(
+                    x: CGFloat(fromCol) * cellSize.width - offset.x,
+                    y: CGFloat(row) * cellSize.height - offset.y,
+                    width: CGFloat(toCol - fromCol) * cellSize.width,
+                    height: cellSize.height)
+                context.fill(cellRect)
+            }
+        }
+    }
+}
+
 /// SwiftTerm 终端视图包装：输出喂入、输入回调、尺寸变化重算（折叠/横竖屏/分屏）。
 struct TerminalRepresentable: UIViewRepresentable {
     var session: TerminalSession
@@ -44,6 +270,12 @@ struct TerminalRepresentable: UIViewRepresentable {
     var onNewSession: (() -> Void)?
     var onCloseSession: (() -> Void)?
     var onSelectSession: ((Int) -> Void)?
+    var onLongPress: ((CGPoint) -> Void)?
+    /// 新输出到达（查找高亮防抖刷新用）。
+    var onOutputActivity: (() -> Void)?
+    /// OSC 8 file:// 链接 → 在 SFTP 打开该路径。
+    var onOpenFilePath: ((String) -> Void)?
+    var onLinkFailed: (() -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(session: session) }
 
@@ -51,13 +283,18 @@ struct TerminalRepresentable: UIViewRepresentable {
         let view = FreeshellTerminalView(frame: .zero)
         view.terminalDelegate = context.coordinator
         context.coordinator.onBroadcast = onBroadcast
+        context.coordinator.onOpenFilePath = onOpenFilePath
+        context.coordinator.onLinkFailed = onLinkFailed
+        view.onLongPress = onLongPress
         applyTheme(to: view, coordinator: context.coordinator, force: true)
         view.font = terminalFont(size: fontSize)
         view.inputAccessoryView = nil
         context.coordinator.terminalView = view
         session.terminalView = view
+        let onOutputActivity = onOutputActivity
         session.onOutput = { [weak view] bytes in
             view?.feed(byteArray: bytes)
+            onOutputActivity?()
         }
         if !session.outputBuffer.isEmpty {
             view.feed(byteArray: ArraySlice(session.outputBuffer))
@@ -69,9 +306,12 @@ struct TerminalRepresentable: UIViewRepresentable {
 
     func updateUIView(_ view: FreeshellTerminalView, context: Context) {
         context.coordinator.onBroadcast = onBroadcast
+        context.coordinator.onOpenFilePath = onOpenFilePath
+        context.coordinator.onLinkFailed = onLinkFailed
         view.onNewSession = onNewSession
         view.onCloseSession = onCloseSession
         view.onSelectSession = onSelectSession
+        view.onLongPress = onLongPress
         applyTheme(to: view, coordinator: context.coordinator, force: false)
         applyCursorStyle(to: view, coordinator: context.coordinator, force: false)
         let font = terminalFont(size: fontSize)
@@ -80,8 +320,10 @@ struct TerminalRepresentable: UIViewRepresentable {
         }
         if session.terminalView !== view {
             session.terminalView = view
+            let onOutputActivity = onOutputActivity
             session.onOutput = { [weak view] bytes in
                 view?.feed(byteArray: bytes)
+                onOutputActivity?()
             }
         }
     }
@@ -108,6 +350,15 @@ struct TerminalRepresentable: UIViewRepresentable {
         view.layer.backgroundColor = theme.background.cgColor
         view.caretColor = theme.cursor
         view.caretTextColor = theme.background
+        // 选区/手柄配色跟随主题光标色；滚动指示条按背景明暗选黑白
+        //（SwiftTerm 默认 indicatorStyle=.white，浅色主题下看不见）。
+        view.selectedTextBackgroundColor = theme.cursor.withAlphaComponent(0.45)
+        view.selectedTextForegroundColor = theme.foreground
+        view.selectionHandleColor = theme.cursor
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+        theme.background.getRed(&red, green: &green, blue: &blue, alpha: nil)
+        let luminance = 0.299 * red + 0.587 * green + 0.114 * blue
+        view.indicatorStyle = luminance > 0.5 ? .black : .white
         view.setNeedsDisplay()
     }
 
@@ -132,11 +383,17 @@ struct TerminalRepresentable: UIViewRepresentable {
         let session: TerminalSession
         weak var terminalView: TerminalView?
         var onBroadcast: (([UInt8]) -> Void)?
+        var onOpenFilePath: ((String) -> Void)?
+        var onLinkFailed: (() -> Void)?
         var appliedTheme: TerminalTheme?
         var appliedCursorKey: String?
         init(session: TerminalSession) { self.session = session }
 
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+            if let view = source as? FreeshellTerminalView {
+                view.knownCols = newCols
+                view.knownRows = newRows
+            }
             session.resize(cols: newCols, rows: newRows)
         }
         func setTerminalTitle(source: TerminalView, title: String) {
@@ -154,9 +411,29 @@ struct TerminalRepresentable: UIViewRepresentable {
             onBroadcast?(bytes)
         }
         func scrolled(source: TerminalView, position: Double) {}
+        /// OSC 8 点按（linkHighlightMode=.always 后触屏可达）：
+        /// http/https/mailto/tel/sms 交系统打开；file:// 转 SFTP 打开
+        /// 该路径；其余 scheme 一律不打开（远端输出不可信，防任意
+        /// URL scheme 跳转），并提示失败。
         func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-            if let url = URL(string: link), url.scheme == "http" || url.scheme == "https" {
-                UIApplication.shared.open(url)
+            guard let url = URL(string: link), let scheme = url.scheme?.lowercased() else {
+                onLinkFailed?()
+                return
+            }
+            switch scheme {
+            case "http", "https", "mailto", "tel", "sms":
+                UIApplication.shared.open(url) { [weak self] success in
+                    if !success { self?.onLinkFailed?() }
+                }
+            case "file":
+                let path = url.path.removingPercentEncoding ?? url.path
+                if path.isEmpty {
+                    onLinkFailed?()
+                } else {
+                    onOpenFilePath?(path)
+                }
+            default:
+                onLinkFailed?()
             }
         }
         func bell(source: TerminalView) {
@@ -211,6 +488,42 @@ enum KeyboardBarLayout {
     }
 }
 
+/// 按机型记忆的终端/键盘条布局偏好：以「设备型号 + 屏幕尺寸」为 key
+/// 存 UserDefaults，换机/分屏尺寸变化互不串扰。系统键盘高度本身不可
+/// 设置恢复，只记录并用于首次决定命令条默认显隐；真正恢复的是字号
+///（主机未单独设字号时）与键盘条行数（命令条/符号行显隐）。
+struct TerminalDevicePrefs: Codable {
+    var fontSize: Double?
+    var commandBarVisible: Bool?
+    var symbolRowVisible: Bool?
+    var keyboardHeight: Double?
+
+    static var storageKey: String {
+        var systemInfo = utsname()
+        uname(&systemInfo)
+        let model = withUnsafeBytes(of: &systemInfo.machine) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        let bounds = UIScreen.main.bounds
+        let width = Int(max(bounds.width, bounds.height))
+        let height = Int(min(bounds.width, bounds.height))
+        return "freeshell.devicePrefs.\(model).\(width)x\(height)"
+    }
+
+    static func load() -> TerminalDevicePrefs {
+        guard let data = UserDefaults.standard.data(forKey: storageKey),
+              let prefs = try? JSONDecoder().decode(TerminalDevicePrefs.self, from: data)
+        else { return TerminalDevicePrefs() }
+        return prefs
+    }
+
+    func save() {
+        if let data = try? JSONEncoder().encode(self) {
+            UserDefaults.standard.set(data, forKey: Self.storageKey)
+        }
+    }
+}
+
 struct TerminalScreen: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var sessions: SessionManager
@@ -236,6 +549,18 @@ struct TerminalScreen: View {
     @State private var toastText: String?
     @State private var showScrollbackShare = false
     @State private var showShellIntegrationConfirm = false
+    // 长按菜单 / 分享 / SFTP 定向打开
+    @State private var showTermMenu = false
+    @State private var termMenuPoint = CGPoint.zero
+    @State private var termMenuSelection = ""
+    @State private var showSelectionShare = false
+    @State private var sftpInitialPath: String?
+    // 键盘条进化：命令条/符号行显隐（按机型记忆）、最近片段
+    @State private var devicePrefs = TerminalDevicePrefs()
+    @State private var showCommandBar = false
+    @State private var showSymbolRow = true
+    @State private var recentSnippetIDs: [String] = []
+    @State private var findRefreshWorkItem: DispatchWorkItem?
 
     var theme: TerminalTheme {
         let liveHost = state.host(id: session.host.id) ?? session.host
@@ -266,7 +591,11 @@ struct TerminalScreen: View {
                         if sessions.sessions.indices.contains(index) {
                             sessions.activeSessionID = sessions.sessions[index].id
                         }
-                    })
+                    },
+                    onLongPress: { point in presentTermMenu(at: point) },
+                    onOutputActivity: { scheduleFindRefresh() },
+                    onOpenFilePath: { path in openSFTPPath(path) },
+                    onLinkFailed: { showToast(lm.t("term.link.failed")) })
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, CGFloat(state.settings.terminalHorizontalPadding))
                     .padding(.bottom, 6)
@@ -327,6 +656,16 @@ struct TerminalScreen: View {
                 Button(action: { showShellIntegrationConfirm = true }) {
                     Label(lm.t("terminal.shellintegration"), systemImage: "terminal")
                 }
+                Button(action: { setCommandBarVisible(!showCommandBar) }) {
+                    Label(lm.t(showCommandBar
+                                ? "kbd.commandbar.hide" : "kbd.commandbar.show"),
+                          systemImage: "command")
+                }
+                Button(action: { setSymbolRowVisible(!showSymbolRow) }) {
+                    Label(lm.t(showSymbolRow
+                                ? "kbd.symbolrow.hide" : "kbd.symbolrow.show"),
+                          systemImage: "textformat.abc")
+                }
                 Button(action: dismissKeyboard) {
                     Label(lm.t("terminal.keyboard.dismiss"), systemImage: "keyboard.chevron.compact.down")
                 }
@@ -336,12 +675,17 @@ struct TerminalScreen: View {
         })
         .sheet(isPresented: $showSnippets) {
             SnippetPickerView { command in
+                recordRecentSnippet(command: command)
                 sendInput(Array((command + "\n").utf8))
                 showSnippets = false
             }
             .environmentObject(state)
             .environmentObject(lm)
         }
+        .sheet(isPresented: $showSelectionShare) {
+            ShareSheet(items: [termMenuSelection])
+        }
+        .actionSheet(isPresented: $showTermMenu) { termMenuSheet }
         .sheet(isPresented: $showBanner) {
             bannerSheet
         }
@@ -353,7 +697,7 @@ struct TerminalScreen: View {
                 .environmentObject(state).environmentObject(lm)
         }
         .sheet(isPresented: $showSFTPSheet) {
-            SessionSFTPSheet(session: session)
+            SessionSFTPSheet(session: session, initialPath: sftpInitialPath)
                 .environmentObject(state).environmentObject(lm)
         }
         .sheet(isPresented: $showScrollbackShare) {
@@ -372,13 +716,36 @@ struct TerminalScreen: View {
                 .environmentObject(state).environmentObject(lm)
         }
         .onAppear {
-            fontSize = session.host.fontSize > 0 ? session.host.fontSize : state.settings.defaultFontSize
+            // 按机型恢复：字号（主机单独设过则以主机为准）与键盘条行数。
+            devicePrefs = TerminalDevicePrefs.load()
+            fontSize = session.host.fontSize > 0
+                ? session.host.fontSize
+                : (devicePrefs.fontSize ?? state.settings.defaultFontSize)
+            if let visible = devicePrefs.commandBarVisible {
+                showCommandBar = visible
+            } else if let keyboardHeight = devicePrefs.keyboardHeight {
+                // 首次：键盘较矮（大屏/横屏）时默认展开命令条。
+                showCommandBar = keyboardHeight < Double(UIScreen.main.bounds.height) * 0.42
+            }
+            showSymbolRow = devicePrefs.symbolRowVisible ?? true
+            recentSnippetIDs = UserDefaults.standard
+                .stringArray(forKey: "freeshell.kbd.recentSnippetIDs") ?? []
             if state.settings.keepScreenAwake {
                 UIApplication.shared.isIdleTimerDisabled = true
             }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            findRefreshWorkItem?.cancel()
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillShowNotification)) { note in
+            // 记录本机键盘高度（系统高度不可恢复，仅作布局记忆/默认行数依据）。
+            if let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+               abs((devicePrefs.keyboardHeight ?? 0) - Double(frame.height)) > 1 {
+                devicePrefs.keyboardHeight = Double(frame.height)
+                devicePrefs.save()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .terminalViewControlModifierReset)) { _ in
             ctrlActive = false
@@ -541,29 +908,52 @@ struct TerminalScreen: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(Color(UIColor.secondarySystemBackground))
+        .onChange(of: findText) { _ in
+            // 词变了旧高亮/计数即失效，清掉等下一次查找重建。
+            findSummary = ""
+            (session.terminalView as? FreeshellTerminalView)?.clearSearchHighlights()
+        }
     }
 
     private func findNext() {
         guard !findText.isEmpty, let view = session.terminalView else { return }
         _ = view.findNext(findText)
-        updateFindSummary()
+        refreshFindHighlights()
     }
 
     private func findPrevious() {
         guard !findText.isEmpty, let view = session.terminalView else { return }
         _ = view.findPrevious(findText)
-        updateFindSummary()
+        refreshFindHighlights()
     }
 
-    private func updateFindSummary() {
-        guard let view = session.terminalView else { return }
-        let summary = view.searchMatchSummary(findText)
-        findSummary = summary.total == 0
-            ? lm.t("terminal.find.none")
-            : "\(summary.index)/\(summary.total)"
+    /// 枚举并高亮全部命中（当前命中深一档），计数与高亮同源；
+    /// 枚举不可用（无命中）时回退 SwiftTerm 自带计数。
+    private func refreshFindHighlights() {
+        guard let view = session.terminalView as? FreeshellTerminalView else { return }
+        let result = view.collectAndHighlightMatches(term: findText)
+        if result.total == 0 {
+            findSummary = lm.t("terminal.find.none")
+        } else {
+            findSummary = "\(result.current)/\(result.total)\(result.truncated ? "+" : "")"
+        }
+    }
+
+    /// 查找打开期间新输出会让命中位置漂移：防抖后以当前选区为锚
+    /// 重新枚举高亮（不滚动视图、不打断阅读）。
+    private func scheduleFindRefresh() {
+        guard showFind, !findText.isEmpty else { return }
+        findRefreshWorkItem?.cancel()
+        let workItem = DispatchWorkItem { refreshFindHighlights() }
+        findRefreshWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: workItem)
     }
 
     private func closeFind() {
+        findRefreshWorkItem?.cancel()
+        if let view = session.terminalView as? FreeshellTerminalView {
+            view.clearSearchHighlights()
+        }
         session.terminalView?.clearSearch()
         showFind = false
         findSummary = ""
@@ -614,6 +1004,9 @@ struct TerminalScreen: View {
             state.hosts[idx].fontSize = fontSize
             state.save()
         }
+        // 同时记为本机字号偏好：新主机/未单独设字号的主机按此恢复。
+        devicePrefs.fontSize = fontSize
+        devicePrefs.save()
     }
 
     // MARK: - 终端内入口
@@ -627,11 +1020,127 @@ struct TerminalScreen: View {
     }
 
     private func openSFTP() {
+        sftpInitialPath = nil
         if let onOpenSFTP {
             onOpenSFTP()
         } else {
             showSFTPSheet = true
         }
+    }
+
+    /// 在 SFTP 打开指定路径（长按选中路径 / OSC 8 file://）。
+    /// 弹窗模式走 initialPath 参数；内嵌分段模式回调无路径参数，
+    /// 借 session.currentDirectory 传递（下一次 OSC 7 上报会校正）。
+    private func openSFTPPath(_ path: String) {
+        if let onOpenSFTP {
+            session.currentDirectory = path
+            onOpenSFTP()
+        } else {
+            sftpInitialPath = path
+            showSFTPSheet = true
+        }
+    }
+
+    // MARK: - 长按菜单（复制/粘贴/分享/在 SFTP 打开）
+
+    private func presentTermMenu(at point: CGPoint) {
+        termMenuPoint = point
+        if let view = session.terminalView, view.hasActiveSelection {
+            termMenuSelection = view.selection.getSelectedText()
+        } else {
+            termMenuSelection = ""
+        }
+        showTermMenu = true
+    }
+
+    private var termMenuSheet: ActionSheet {
+        var buttons: [ActionSheet.Button] = []
+        let selection = termMenuSelection
+        if !selection.isEmpty {
+            buttons.append(.default(Text(lm.t("term.menu.copy"))) {
+                UIPasteboard.general.string = selection
+                showToast(lm.t("terminal.copied"))
+            })
+            buttons.append(.default(Text(lm.t("term.menu.share"))) {
+                showSelectionShare = true
+            })
+            if let target = Self.sftpTarget(selectedText: selection,
+                                             cwd: session.currentDirectory) {
+                buttons.append(.default(Text(lm.t("term.menu.openSFTPPath"))) {
+                    openSFTPPath(target)
+                })
+            }
+        } else {
+            // 无选区：借 SwiftTerm 标准菜单完成选词（其内部 lastLongSelect
+            // 只有走 showStandardContextMenu 才会正确设置）。
+            buttons.append(.default(Text(lm.t("term.menu.select"))) {
+                session.terminalView?.showStandardContextMenu(at: termMenuPoint)
+            })
+        }
+        buttons.append(.default(Text(lm.t("term.menu.paste"))) {
+            // 走 SwiftTerm paste：bracketed paste 包裹 + delegate 转发
+            //（含广播），与符号行粘贴键一致。
+            session.terminalView?.becomeFirstResponder()
+            session.terminalView?.paste(nil)
+        })
+        buttons.append(.default(Text(lm.t("term.menu.selectall"))) {
+            session.terminalView?.selectAll(nil)
+        })
+        if selection.isEmpty || Self.sftpTarget(selectedText: selection,
+                                                cwd: session.currentDirectory) == nil {
+            if let cwd = session.currentDirectory, !cwd.isEmpty {
+                buttons.append(.default(Text(lm.t("term.menu.openSFTPCwd"))) {
+                    openSFTPPath(cwd)
+                })
+            }
+        }
+        buttons.append(.cancel(Text(lm.t("common.cancel"))))
+        let title = selection.isEmpty
+            ? lm.t("term.menu.title")
+            : String(selection.prefix(60))
+        return ActionSheet(title: Text(title), buttons: buttons)
+    }
+
+    /// 选中文本像路径时解析为 SFTP 目标目录：去引号/尾随标点，
+    /// 相对路径按 OSC 7 cwd 拼接并词法归一，~/ 转相对家目录，
+    /// 末段带扩展名视为文件打开其父目录（SFTP attach 打开文件路径
+    /// 会失败回退家目录，父目录更接近意图）。不像路径返回 nil。
+    static func sftpTarget(selectedText: String, cwd: String?) -> String? {
+        var text = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !text.contains("\n"), !text.contains(" ") else { return nil }
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'`()[]{}<>"))
+        while let last = text.last, ",;:".contains(last) { text.removeLast() }
+        let looksLikePath = text.hasPrefix("/") || text.hasPrefix("~/")
+            || text.hasPrefix("./") || text.hasPrefix("../") || text.contains("/")
+        guard looksLikePath else { return nil }
+        var path: String
+        if text.hasPrefix("~/") {
+            path = String(text.dropFirst(2))
+        } else if text.hasPrefix("/") {
+            path = text
+        } else if let cwd, !cwd.isEmpty {
+            path = cwd.hasSuffix("/") ? cwd + text : cwd + "/" + text
+        } else {
+            path = text
+        }
+        // 词法归一 ./ 与 ../（不访问远端）。
+        var parts: [String] = []
+        for part in path.split(separator: "/", omittingEmptySubsequences: true) {
+            if part == "." { continue }
+            if part == ".." { _ = parts.popLast(); continue }
+            parts.append(String(part))
+        }
+        let isAbsolute = path.hasPrefix("/")
+        var normalized = (isAbsolute ? "/" : "") + parts.joined(separator: "/")
+        if normalized.isEmpty { normalized = isAbsolute ? "/" : "." }
+        // 末段像文件（带扩展名且非 . / ..）→ 打开父目录。
+        if let last = parts.last, last.contains("."),
+           !last.hasPrefix("."), parts.count > 1 {
+            parts.removeLast()
+            normalized = (isAbsolute ? "/" : "") + parts.joined(separator: "/")
+            if normalized.isEmpty { normalized = isAbsolute ? "/" : "." }
+        }
+        return normalized
     }
 
     private func dismissKeyboard() {
@@ -676,11 +1185,27 @@ struct TerminalScreen: View {
 
     private var keyboardBar: some View {
         VStack(spacing: 0) {
+            if showCommandBar {
+                commandBar
+            }
             // 核心行：弹性等宽，全部键（含 End）始终完整可见，不被切掉。
             HStack(spacing: 5) {
                 ForEach(KeyboardBarLayout.coreOrder(saved: state.settings.keyboardBarOrder), id: \.self) { id in
                     coreKey(id)
                 }
+                // 命令条开关入口（与导航菜单开关同步，按机型记忆）。
+                Button(action: { setCommandBarVisible(!showCommandBar) }) {
+                    Image(systemName: "command")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(showCommandBar
+                                    ? Color.accentColor.opacity(0.35)
+                                    : Color.secondary.opacity(0.15))
+                        .cornerRadius(7)
+                }
+                .buttonStyle(PlainButtonStyle())
+                .accessibilityLabel(lm.t("kbd.commandbar.toggle"))
                 Button(action: dismissKeyboard) {
                     Image(systemName: "keyboard.chevron.compact.down")
                         .font(.system(size: 13, weight: .medium))
@@ -694,44 +1219,117 @@ struct TerminalScreen: View {
             }
             .padding(.horizontal, 8)
             .padding(.top, 6)
-            // 符号行：横向滚动，右缘渐隐 + 箭头提示可滚动。
-            ZStack(alignment: .trailing) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(KeyboardBarLayout.symbolKeys, id: \.self) { symbol in
-                            keyButton(symbol) { sendSymbol(symbol) }
-                        }
-                        keyButton("C-c") { sendInput([0x03]) }
-                        keyButton("C-d") { sendInput([0x04]) }
-                        keyButton("C-z") { sendInput([0x1a]) }
-                        keyButton("C-l") { sendInput([0x0c]) }
-                        keyButton(lm.t("terminal.paste")) {
-                            if let text = UIPasteboard.general.string {
-                                sendInput(Array(text.utf8))
-                            }
-                        }
-                        // 给渐隐提示留出滚动余量，最后一键也能完整露出。
-                        Color.clear.frame(width: 22, height: 1)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                }
-                HStack(spacing: 0) {
-                    LinearGradient(gradient: Gradient(colors: [
-                        Color(UIColor.secondarySystemBackground).opacity(0),
-                        Color(UIColor.secondarySystemBackground)]),
-                                   startPoint: .leading, endPoint: .trailing)
-                        .frame(width: 26)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .padding(.trailing, 3)
-                        .background(Color(UIColor.secondarySystemBackground))
-                }
-                .allowsHitTesting(false)
+            if showSymbolRow {
+                symbolRow
+            } else {
+                Color.clear.frame(height: 6)
             }
         }
         .background(Color(UIColor.secondarySystemBackground))
+    }
+
+    /// 常用命令一键条：最近用过的片段置顶，其余按片段顺序补齐；
+    /// 只放无变量片段（带变量的仍走片段选择器填值），点按即发送
+    /// 命令+回车。发送走 sendInput（广播/预测回显路径不变），
+    /// 不叠加 Ctrl/Alt 粘滞修饰（命令为字面文本，修饰状态保留给
+    /// 下一个软键盘字符，与片段选择器行为一致）。
+    private var commandBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                if commandBarSnippets.isEmpty {
+                    Text(lm.t("kbd.commandbar.empty"))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .padding(.vertical, 7)
+                } else {
+                    ForEach(commandBarSnippets) { snippet in
+                        keyButton(String((snippet.name.isEmpty ? snippet.command : snippet.name).prefix(18)),
+                                  scrollPress: true) {
+                            recordRecentSnippet(id: snippet.id)
+                            sendInput(Array((snippet.command + "\n").utf8))
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 6)
+        }
+    }
+
+    private var commandBarSnippets: [Snippet] {
+        let usable = state.snippets.filter { $0.variables.isEmpty }
+        let recent = recentSnippetIDs.compactMap { id in
+            usable.first { $0.id.uuidString == id }
+        }
+        let rest = usable.filter { snippet in
+            !recent.contains { $0.id == snippet.id }
+        }
+        return Array((recent + rest).prefix(16))
+    }
+
+    private func recordRecentSnippet(command: String) {
+        if let snippet = state.snippets.first(where: { $0.command == command }) {
+            recordRecentSnippet(id: snippet.id)
+        }
+    }
+
+    private func recordRecentSnippet(id: UUID) {
+        recentSnippetIDs.removeAll { $0 == id.uuidString }
+        recentSnippetIDs.insert(id.uuidString, at: 0)
+        recentSnippetIDs = Array(recentSnippetIDs.prefix(16))
+        UserDefaults.standard.set(recentSnippetIDs,
+                                  forKey: "freeshell.kbd.recentSnippetIDs")
+    }
+
+    private func setCommandBarVisible(_ visible: Bool) {
+        showCommandBar = visible
+        devicePrefs.commandBarVisible = visible
+        devicePrefs.save()
+    }
+
+    private func setSymbolRowVisible(_ visible: Bool) {
+        showSymbolRow = visible
+        devicePrefs.symbolRowVisible = visible
+        devicePrefs.save()
+    }
+
+    /// 符号行：横向滚动，右缘渐隐 + 箭头提示可滚动。按键按下即发
+    ///（ScrollPressKey：70ms 内无横移才发，横滑滚动不误发）。
+    private var symbolRow: some View {
+        ZStack(alignment: .trailing) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(KeyboardBarLayout.symbolKeys, id: \.self) { symbol in
+                        keyButton(symbol, scrollPress: true) { sendSymbol(symbol) }
+                    }
+                    keyButton("C-c", scrollPress: true) { sendInput([0x03]) }
+                    keyButton("C-d", scrollPress: true) { sendInput([0x04]) }
+                    keyButton("C-z", scrollPress: true) { sendInput([0x1a]) }
+                    keyButton("C-l", scrollPress: true) { sendInput([0x0c]) }
+                    keyButton(lm.t("terminal.paste"), scrollPress: true) {
+                        // bracketed paste + 广播，与长按菜单粘贴一致。
+                        session.terminalView?.paste(nil)
+                    }
+                    // 给渐隐提示留出滚动余量，最后一键也能完整露出。
+                    Color.clear.frame(width: 22, height: 1)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+            }
+            HStack(spacing: 0) {
+                LinearGradient(gradient: Gradient(colors: [
+                    Color(UIColor.secondarySystemBackground).opacity(0),
+                    Color(UIColor.secondarySystemBackground)]),
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 26)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .padding(.trailing, 3)
+                    .background(Color(UIColor.secondarySystemBackground))
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     @ViewBuilder
@@ -845,10 +1443,12 @@ struct TerminalScreen: View {
     }
 
     /// 键盘条按键。核心行 pressDown=true 按下即发（消除松开触发的体感延迟）；
-    /// 符号行在横向滚动区内保持松开触发，避免滚动时误发。
+    /// 滚动区内（符号行/命令条）scrollPress=true 走 ScrollPressKey：
+    /// 按下后 70ms 内无横移才发，横滑滚动不误发，快速点按松开补发。
     @ViewBuilder
     private func keyButton(_ label: String, flexible: Bool = false,
                            pressDown: Bool = false,
+                           scrollPress: Bool = false,
                            action: @escaping () -> Void) -> some View {
         let content = Text(label)
             .font(.system(size: 12.5, weight: .medium, design: .monospaced))
@@ -862,6 +1462,8 @@ struct TerminalScreen: View {
             .contentShape(Rectangle())
         if pressDown {
             PressDownKey(content: content, action: action)
+        } else if scrollPress {
+            ScrollPressKey(content: content, action: action)
         } else {
             Button(action: action) { content }
                 .buttonStyle(PlainButtonStyle())
@@ -903,6 +1505,67 @@ struct PressDownKey<Content: View>: View {
                     }
                     .onEnded { _ in pressed = false }
             )
+    }
+}
+
+/// 横向滚动区内的按下触发按键。权衡：纯 DragGesture(minimumDistance:0)
+/// 按下即发会与 ScrollView 横滑抢手势——要么滚动被键吞掉，要么滚动
+/// 起步先误发一个符号。方案：simultaneousGesture 与滚动并行识别，
+/// 按下立即给按压视觉反馈，70ms 后若位移仍小于阈值才真正发键
+///（体感仍是按下触发，远快于等松开）；位移超阈值判定为滚动意图，
+/// 取消发键且不拦截滚动；70ms 内快速松开则在松开时补发，不丢键。
+/// 按住超过 70ms 后再横滑：键已发出一次，随后正常滚动（与实体键一致）。
+struct ScrollPressKey<Content: View>: View {
+    var content: Content
+    var action: () -> Void
+    @State private var pressed = false
+    @State private var fired = false
+    @State private var cancelled = false
+    @State private var workItem: DispatchWorkItem?
+
+    var body: some View {
+        content
+            .opacity(pressed ? 0.55 : 1)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if !pressed && !fired && !cancelled {
+                            pressed = true
+                            let item = DispatchWorkItem {
+                                if pressed && !cancelled && !fired {
+                                    fired = true
+                                    action()
+                                }
+                            }
+                            workItem = item
+                            DispatchQueue.main.asyncAfter(
+                                deadline: .now() + 0.07, execute: item)
+                        }
+                        if abs(value.translation.width) > 10
+                            || abs(value.translation.height) > 14 {
+                            cancelled = true
+                            pressed = false
+                            workItem?.cancel()
+                        }
+                    }
+                    .onEnded { value in
+                        workItem?.cancel()
+                        if !fired && !cancelled
+                            && abs(value.translation.width) <= 10
+                            && abs(value.translation.height) <= 14 {
+                            action()
+                        }
+                        pressed = false
+                        fired = false
+                        cancelled = false
+                    }
+            )
+            .onDisappear {
+                workItem?.cancel()
+                pressed = false
+                fired = false
+                cancelled = false
+            }
     }
 }
 
@@ -969,11 +1632,13 @@ struct SessionMonitorSheet: View {
     }
 }
 
-/// 独立会话页的 SFTP 弹窗。
+/// 独立会话页的 SFTP 弹窗。initialPath 非 nil 时打开指定路径
+///（长按选中路径 / OSC 8 file://），否则按 OSC 7 当前目录打开。
 struct SessionSFTPSheet: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var lm: LanguageManager
     @ObservedObject var session: TerminalSession
+    var initialPath: String?
     @StateObject private var sftp = SFTPService()
     @Environment(\.presentationMode) private var presentationMode
 
@@ -988,7 +1653,10 @@ struct SessionSFTPSheet: View {
         }
         .onAppear {
             if let connection = session.connection {
-                Task { await sftp.attach(connection: connection, initialPath: session.currentDirectory) }
+                Task {
+                    await sftp.attach(connection: connection,
+                                      initialPath: initialPath ?? session.currentDirectory)
+                }
             }
         }
     }

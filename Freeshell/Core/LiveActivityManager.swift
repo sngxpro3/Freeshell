@@ -54,6 +54,33 @@ final class LiveActivityManager {
         #endif
     }
 
+    /// 消费小组件 / Live Activity 待办（项11）。
+    ///
+    /// 主 App 回前台时应先调用本方法：返回动作并广播通知，
+    /// 会话层据此执行（disconnect 关闭对应会话；reconnect/snippet
+    /// 已镜像旧待办通道，由既有连接逻辑执行，这里仅作通知）。
+    /// 父级整合点：FreeshellApp.consumePendingAction 开头调用一次；
+    /// 未接入前 disconnect 待办会在 10 分钟后过期，不会误执行。
+    @discardableResult
+    func consumePendingWidgetAction() -> SharedPendingAction? {
+        guard let action = SharedPendingActionStore.consume() else {
+            return nil
+        }
+        var userInfo: [String: Any] = [
+            "kind": action.kind.rawValue,
+            "hostID": action.hostID
+        ]
+        if let command = action.command { userInfo["command"] = command }
+        NotificationCenter.default.post(
+            name: .freeshellPendingWidgetAction, object: nil,
+            userInfo: userInfo)
+        if action.kind == .disconnect,
+           let uuid = UUID(uuidString: action.hostID) {
+            end(hostID: uuid)
+        }
+        return action
+    }
+
     func end(hostID: UUID) {
         #if canImport(ActivityKit)
         guard #available(iOS 16.1, *) else { return }

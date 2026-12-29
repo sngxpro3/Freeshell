@@ -35,7 +35,25 @@ struct SettingsView: View {
     var body: some View {
         NavigationView {
             Form {
-                Section(header: Text(lm.t("settings.language"))) {
+                Section {
+                    HStack(spacing: 12) {
+                        FSIconTile(systemName: "terminal.fill", tint: .accentColor, size: 48)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Freeshell").font(.headline)
+                            Text(lm.t("ui.settings.hero.subtitle"))
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 4) {
+                            FSPillBadge(text: appVersionText)
+                            Text(lm.tf("ui.settings.hosts.count", state.hosts.count))
+                                .font(.caption2).foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                Section(header: FSSectionHeader(title: lm.t("settings.language"),
+                                                icon: "globe", tint: .blue)) {
                     Picker(lm.t("settings.language"), selection: Binding(
                         get: { state.settings.language },
                         set: { value in
@@ -49,7 +67,7 @@ struct SettingsView: View {
                         Text("English").tag("en")
                     }
                 }
-                Section(header: Text(lm.t("settings.security"))) {
+                Section(header: FSSectionHeader(title: lm.t("settings.security"), icon: "lock.shield", tint: .green)) {
                     Toggle(lm.t("settings.applock"), isOn: Binding(
                         get: { state.settings.appLockEnabled },
                         set: { state.settings.appLockEnabled = $0; state.save() }))
@@ -78,7 +96,7 @@ struct SettingsView: View {
                         Text("300s").tag(300)
                     }
                 }
-                Section(header: Text(lm.t("settings.terminal"))) {
+                Section(header: FSSectionHeader(title: lm.t("settings.terminal"), icon: "terminal", tint: .accentColor)) {
                     Picker(lm.t("settings.theme"), selection: Binding(
                         get: { state.settings.defaultThemeID },
                         set: { state.settings.defaultThemeID = $0; state.save() })) {
@@ -179,7 +197,9 @@ struct SettingsView: View {
                             }
                         }))
                 }
-                Section(header: Text(lm.t("settings.connection")),
+                Section(header: FSSectionHeader(title: lm.t("settings.connection"),
+                                                icon: "antenna.radiowaves.left.and.right",
+                                                tint: Color(red: 0.0, green: 0.58, blue: 0.55)),
                         footer: Text(lm.t("settings.background.note"))) {
                     Toggle(lm.t("settings.liveactivity"), isOn: Binding(
                         get: { state.settings.liveActivityEnabled },
@@ -220,7 +240,7 @@ struct SettingsView: View {
                             }
                         }))
                 }
-                Section(header: Text(lm.t("keys.title"))) {
+                Section(header: FSSectionHeader(title: lm.t("keys.title"), icon: "key.fill", tint: .orange)) {
                     Button(action: { showKeys = true }) {
                         Label(lm.t("settings.keys.identities"), systemImage: "key")
                     }
@@ -229,7 +249,8 @@ struct SettingsView: View {
                         Label(lm.t("knownhosts.title"), systemImage: "checkmark.shield")
                     }
                 }
-                Section(header: Text(lm.t("settings.backup")),
+                Section(header: FSSectionHeader(title: lm.t("settings.backup"),
+                                                icon: "archivebox.fill", tint: .purple),
                         footer: Text(lm.t("settings.backup.footer"))) {
                     SecureField(lm.t("settings.export.password"), text: $exportPassword)
                     Toggle(lm.t("settings.export.secrets"), isOn: $includeSecrets)
@@ -264,7 +285,8 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Section(header: Text(lm.t("settings.sync")),
+                Section(header: FSSectionHeader(title: lm.t("settings.sync"),
+                                                icon: "arrow.triangle.2.circlepath", tint: .blue),
                         footer: Text(lm.t("settings.sync.footer"))) {
                     Picker(lm.t("settings.sync.kind"), selection: Binding(
                         get: { state.settings.syncKind },
@@ -296,7 +318,7 @@ struct SettingsView: View {
                         .disabled(syncPassword.count < 8 || syncBusy)
                     }
                 }
-                Section(header: Text(lm.t("settings.dependency.title"))) {
+                Section(header: FSSectionHeader(title: lm.t("settings.dependency.title"), icon: "puzzlepiece.fill", tint: .gray)) {
                 ForEach(["settings.dependency.2fa", "settings.dependency.remote",
                          "settings.dependency.agent", "settings.dependency.mosh"],
                         id: \.self) { key in
@@ -306,7 +328,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            Section(header: Text(lm.t("settings.about"))) {
+            Section(header: FSSectionHeader(title: lm.t("settings.about"), icon: "info.circle.fill", tint: .accentColor)) {
                     HStack {
                         Text(lm.t("settings.version"))
                         Spacer()
@@ -355,7 +377,11 @@ struct SettingsView: View {
                     Text(lm.t("settings.privacy.note"))
                         .font(.caption).foregroundColor(.secondary)
                 }
+                AboutChannelSection()
+                    .environmentObject(lm)
             }
+            .fsContentWidth(820)
+            .background(FSDesign.pageBackground.edgesIgnoringSafeArea(.all))
             .navigationBarTitle(lm.t("settings.title"))
             .sheet(isPresented: $showKeys) {
                 NavigationView {

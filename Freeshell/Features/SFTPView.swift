@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import FreeshellKit
 
 struct SFTPView: View {
@@ -25,6 +26,18 @@ struct SFTPView: View {
     @State private var deleteTarget: RemoteFile?
     @State private var editMeta: RemoteFile?
     @State private var editConflict = false
+    @State private var editFocusLine: Int?
+    @State private var highlightEnabled = true
+    @State private var dropTargeted = false
+    @State private var dropTargetPath: String?
+    @State private var showSearch = false
+    @State private var searchQuery = ""
+    @State private var searchModeIndex = 0
+    @State private var searchHits: [RemoteSearchHit] = []
+    @State private var searchTruncated = false
+    @State private var searchRunning = false
+    @State private var searchDone = false
+    @State private var searchError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,12 +52,19 @@ struct SFTPView: View {
                 Button(action: { Task { await service.reload() } }) {
                     Image(systemName: "arrow.clockwise")
                 }
+                Button(action: { showSearch = true }) {
+                    Image(systemName: "magnifyingglass")
+                }
+                .accessibilityLabel(lm.t("sftp.search.title"))
                 Menu {
                     Button(action: { showNewFolder = true }) {
                         Label(lm.t("sftp.newfolder"), systemImage: "folder.badge.plus")
                     }
                     Button(action: { showUploadPicker = true }) {
                         Label(lm.t("sftp.upload"), systemImage: "arrow.up.doc")
+                    }
+                    Button(action: { showSearch = true }) {
+                        Label(lm.t("sftp.search.title"), systemImage: "magnifyingglass")
                     }
                     Button(action: toggleFavoriteCurrent) {
                         Label(lm.t(isCurrentFavorite
@@ -75,6 +95,8 @@ struct SFTPView: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background(Color.secondary.opacity(0.08))
+
+            dropHintBar
 
             if !service.transfers.isEmpty {
                 VStack(spacing: 4) {
@@ -119,6 +141,16 @@ struct SFTPView: View {
                 }
             }
             .listStyle(PlainListStyle())
+            .sftpDropIn(enabled: true, isTargeted: $dropTargeted) { providers in
+                handleDrop(providers, toDirectory: nil)
+            }
+            .overlay(Group {
+                if dropTargeted {
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.accentColor, lineWidth: 2)
+                        .background(Color.accentColor.opacity(0.05))
+                }
+            })
 
             if let error = service.errorText {
                 Text(error).font(.caption).foregroundColor(.red)
@@ -145,16 +177,40 @@ struct SFTPView: View {
         .sheet(item: $shareURL) { url in
             ShareSheet(items: [url])
         }
-        .sheet(item: $editTarget) { file in
+        .sheet(item: $editTarget, onDismiss: { editFocusLine = nil }) { file in
             NavigationView {
-                TextEditor(text: $editText)
-                    .font(.system(.body, design: .monospaced))
-                    .navigationBarTitle(file.name, displayMode: .inline)
-                    .navigationBarItems(
-                        leading: Button(lm.t("common.cancel")) { editTarget = nil },
-                        trailing: Button(lm.t("common.save")) {
-                            saveEdit(file: file, force: false)
-                        })
+                VStack(spacing: 0) {
+                    SyntaxHighlightTextView(
+                        text: $editText,
+                        language: SyntaxLanguage.detect(fileName: file.name),
+                        isEditable: true,
+                        highlightEnabled: highlightEnabled,
+                        focusLine: editFocusLine)
+                    Divider()
+                    HStack(spacing: 8) {
+                        Text(SyntaxLanguage.detect(fileName: file.name).displayName)
+                            .font(.caption2).foregroundColor(.secondary)
+                        if editText.count > SyntaxHighlighter.maxHighlightCharacters {
+                            Text(lm.t("sftp.edit.highlight.large"))
+                                .font(.caption2).foregroundColor(.orange)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button(lm.t(highlightEnabled
+                                    ? "sftp.edit.highlight.off"
+                                    : "sftp.edit.highlight.on")) {
+                            highlightEnabled.toggle()
+                        }
+                        .font(.caption2)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                }
+                .navigationBarTitle(file.name, displayMode: .inline)
+                .navigationBarItems(
+                    leading: Button(lm.t("common.cancel")) { editTarget = nil },
+                    trailing: Button(lm.t("common.save")) {
+                        saveEdit(file: file, force: false)
+                    })
             }
         }
         .alert(isPresented: $editConflict) {
@@ -206,16 +262,18 @@ struct SFTPView: View {
                 .navigationBarTitle("chmod \(file.name)", displayMode: .inline)
             }
         }
+        .sheet(isPresented: $showSearch) {
+            searchSheet
+        }
         .sheet(isPresented: Binding(get: { previewText != nil },
                                      set: { if !$0 { previewText = nil } })) {
             NavigationView {
-                ScrollView {
-                    Text(previewText ?? "")
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                }
-                .navigationBarTitle(previewTitle, displayMode: .inline)
+                SyntaxHighlightTextView(
+                    text: .constant(previewText ?? ""),
+                    language: SyntaxLanguage.detect(fileName: previewTitle),
+                    isEditable: false,
+                    highlightEnabled: highlightEnabled)
+                    .navigationBarTitle(previewTitle, displayMode: .inline)
             }
         }
     }
@@ -243,6 +301,23 @@ struct SFTPView: View {
             }
         }
         .contentShape(Rectangle())
+        .background(dropTargetPath == file.path
+                    ? Color.accentColor.opacity(0.12) : Color.clear)
+        .sftpDragOut(enabled: !file.isDirectory && !selectMode) {
+            dragProvider(for: file)
+        }
+        .sftpDropIn(enabled: file.isDirectory,
+                    isTargeted: Binding(
+                        get: { dropTargetPath == file.path },
+                        set: { targeted in
+                            if targeted {
+                                dropTargetPath = file.path
+                            } else if dropTargetPath == file.path {
+                                dropTargetPath = nil
+                            }
+                        })) { providers in
+            handleDrop(providers, toDirectory: file.path)
+        }
         .onTapGesture {
             if selectMode, !file.isDirectory {
                 if selectedPaths.contains(file.path) {
@@ -283,11 +358,19 @@ struct SFTPView: View {
         }
     }
 
-    private func preview(_ file: RemoteFile) {
-        let ext = (file.name as NSString).pathExtension.lowercased()
+    private func isTextFile(_ name: String) -> Bool {
+        let ext = (name as NSString).pathExtension.lowercased()
         let textExts = ["txt", "log", "md", "json", "yml", "yaml", "toml", "ini", "conf",
-                        "sh", "py", "js", "ts", "swift", "c", "h", "cpp", "go", "rs", "xml", "html", "css"]
-        if textExts.contains(ext) || file.size < 256 * 1024 {
+                        "sh", "py", "js", "ts", "swift", "c", "h", "cpp", "go", "rs",
+                        "xml", "html", "css", "rb", "php", "java", "kt", "sql",
+                        "dockerfile", "gitignore", "env", "plist", "svg", "csv"]
+        return textExts.contains(ext)
+            || ["dockerfile", "makefile", ".gitignore", ".env"]
+                .contains(name.lowercased())
+    }
+
+    private func preview(_ file: RemoteFile) {
+        if isTextFile(file.name) || file.size < 256 * 1024 {
             Task {
                 if let text = try? await service.readText(file: file) {
                     await MainActor.run {
@@ -306,12 +389,19 @@ struct SFTPView: View {
         }
     }
 
-    private func edit(_ file: RemoteFile) {
+    private func edit(_ file: RemoteFile, focusLine: Int? = nil) {
         Task {
             if let result = try? await service.readTextWithMeta(file: file) {
                 await MainActor.run {
+                    // readText 上限 512KB：超限文件只读到了前半段，
+                    // 打开编辑并保存会截断远端文件，必须拒绝。
+                    guard result.meta.size <= 512 * 1024 else {
+                        service.errorText = lm.t("sftp.edit.tooLarge")
+                        return
+                    }
                     editText = result.text
                     editMeta = result.meta
+                    editFocusLine = focusLine
                     editTarget = file
                 }
             }
@@ -326,6 +416,308 @@ struct SFTPView: View {
                 await MainActor.run { editTarget = nil }
             } catch {
                 await MainActor.run { editConflict = true }
+            }
+        }
+    }
+
+
+    // MARK: - 拖放（iOS 16+，低版本退化为菜单上传/下载）
+
+    @ViewBuilder
+    private var dropHintBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "hand.draw")
+            if #available(iOS 16.0, *) {
+                Text(lm.t("sftp.drop.hint"))
+            } else {
+                Text(lm.t("sftp.drop.unsupported"))
+            }
+            Spacer()
+        }
+        .font(.caption2)
+        .foregroundColor(.secondary)
+        .padding(.horizontal, 12).padding(.vertical, 4)
+    }
+
+    /// 拖出下载：文件尚未在本地，靠 NSItemProvider 的文件表示
+    /// 懒加载——落点真正索取时才经传输队列下载。目录不支持拖出
+    /// （需打包压缩，超出本项范围），仍用菜单批量下载。
+    private func dragProvider(for file: RemoteFile) -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.suggestedName = sanitizedFileName(file.name)
+        let ext = (file.name as NSString).pathExtension
+        let typeID = UTType(filenameExtension: ext)?.identifier
+            ?? UTType.data.identifier
+        let service = self.service
+        let failureText = lm.t("sftp.drop.download.failed")
+        provider.registerFileRepresentation(
+            forTypeIdentifier: typeID, fileOptions: [], visibility: .all
+        ) { completion in
+            let progress = Progress(totalUnitCount: 1)
+            Task { @MainActor in
+                if let url = await service.download(file: file) {
+                    progress.completedUnitCount = 1
+                    completion(url, false, nil)
+                } else {
+                    completion(nil, false, NSError(
+                        domain: "FreeshellSFTP", code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: failureText]))
+                }
+            }
+            return progress
+        }
+        return provider
+    }
+
+    /// 拖入上传：从「文件」等 App 拖入，落到当前目录或目标目录行。
+    /// 单次上限 20 个；每个文件先复制到临时目录（拖放提供的 URL
+    /// 在回调结束后即失效），同名自动改名避免互相覆盖。
+    private func handleDrop(_ providers: [NSItemProvider],
+                            toDirectory: String?) -> Bool {
+        guard !providers.isEmpty else { return false }
+        let limit = 20
+        if providers.count > limit {
+            service.errorText = lm.tf("sftp.drop.tooMany", limit)
+        }
+        let accepted = Array(providers.prefix(limit))
+        Task {
+            var urls: [URL] = []
+            var usedNames: Set<String> = []
+            var failed = 0
+            for provider in accepted {
+                let name = dedupedDropName(provider.suggestedName ?? "file",
+                                           usedNames: &usedNames)
+                if let url = await loadDroppedFile(provider, name: name) {
+                    urls.append(url)
+                } else {
+                    failed += 1
+                }
+            }
+            if failed > 0 {
+                await MainActor.run {
+                    service.errorText = lm.tf("sftp.drop.failed", failed)
+                }
+            }
+            if !urls.isEmpty {
+                await service.uploadBatch(localURLs: urls,
+                                          toDirectory: toDirectory)
+            }
+            for url in urls {
+                try? FileManager.default.removeItem(
+                    at: url.deletingLastPathComponent())
+            }
+        }
+        return true
+    }
+
+    private func dedupedDropName(_ suggested: String,
+                                 usedNames: inout Set<String>) -> String {
+        let baseName = sanitizedFileName(suggested)
+        var name = baseName
+        var counter = 2
+        while usedNames.contains(name.lowercased()) {
+            let ns = baseName as NSString
+            let ext = ns.pathExtension
+            name = ext.isEmpty
+                ? "\(ns.deletingPathExtension) (\(counter))"
+                : "\(ns.deletingPathExtension) (\(counter)).\(ext)"
+            counter += 1
+        }
+        usedNames.insert(name.lowercased())
+        return name
+    }
+
+    private func loadDroppedFile(_ provider: NSItemProvider,
+                                 name: String) async -> URL? {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("freeshell-drop-\(UUID().uuidString)")
+        let destination = directory.appendingPathComponent(name)
+        // 文件夹拖入没有 data 表示，loadFileRepresentation 会失败，
+        // 计入 failed 提示，不静默吞掉。
+        let copied: Bool = await withCheckedContinuation { continuation in
+            provider.loadFileRepresentation(
+                forTypeIdentifier: UTType.data.identifier
+            ) { url, _ in
+                guard let url else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                do {
+                    try FileManager.default.createDirectory(
+                        at: directory, withIntermediateDirectories: true)
+                    try FileManager.default.copyItem(at: url, to: destination)
+                    continuation.resume(returning: true)
+                } catch {
+                    continuation.resume(returning: false)
+                }
+            }
+        }
+        if copied { return destination }
+        // 兜底：只有 fileURL 表示的来源（如部分第三方 App）。
+        let urlCopied: Bool = await withCheckedContinuation { continuation in
+            provider.loadObject(ofClass: URL.self) { object, _ in
+                guard let url = object as? URL, url.isFileURL else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer {
+                    if accessing { url.stopAccessingSecurityScopedResource() }
+                }
+                do {
+                    try FileManager.default.createDirectory(
+                        at: directory, withIntermediateDirectories: true)
+                    try FileManager.default.copyItem(at: url, to: destination)
+                    continuation.resume(returning: true)
+                } catch {
+                    continuation.resume(returning: false)
+                }
+            }
+        }
+        return urlCopied ? destination : nil
+    }
+
+    /// 文件名净化：防路径穿越与空名（远端文件名 / 拖放建议名都不可信）。
+    private func sanitizedFileName(_ raw: String) -> String {
+        var name = (raw as NSString).lastPathComponent
+            .trimmingCharacters(in: .whitespaces)
+        if name.isEmpty || name == "." || name == ".." { name = "file" }
+        if name.count > 200 { name = String(name.prefix(200)) }
+        return name
+    }
+
+    // MARK: - 远程搜索（find / grep）
+
+    private var searchSheet: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                Picker("", selection: $searchModeIndex) {
+                    Text(lm.t("sftp.search.mode.filename")).tag(0)
+                    Text(lm.t("sftp.search.mode.content")).tag(1)
+                }
+                .pickerStyle(SegmentedPickerStyle())
+                .padding(.horizontal, 12).padding(.top, 10)
+
+                HStack(spacing: 8) {
+                    TextField(lm.t(searchModeIndex == 0
+                                   ? "sftp.search.placeholder.filename"
+                                   : "sftp.search.placeholder.content"),
+                              text: $searchQuery,
+                              onCommit: runSearch)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                        .textFieldStyle(RoundedBorderTextFieldStyle())
+                    Button(lm.t("sftp.search.run"), action: runSearch)
+                        .disabled(searchRunning
+                                  || searchQuery.trimmingCharacters(
+                                        in: .whitespaces).isEmpty)
+                }
+                .padding(12)
+
+                Text(lm.tf("sftp.search.scope", service.currentPath))
+                    .font(.caption2).foregroundColor(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+
+                if searchRunning {
+                    ProgressView().padding()
+                }
+                if let searchError {
+                    Text(searchError).font(.caption).foregroundColor(.red)
+                        .padding(12)
+                }
+
+                List {
+                    ForEach(searchHits) { hit in
+                        Button(action: { openSearchHit(hit) }) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(hit.name).lineLimit(1)
+                                    if let line = hit.line {
+                                        Text(lm.tf("sftp.search.line", line))
+                                            .font(.caption2)
+                                            .foregroundColor(.accentColor)
+                                    }
+                                }
+                                Text(hit.path)
+                                    .font(.caption2).foregroundColor(.secondary)
+                                    .lineLimit(1).truncationMode(.middle)
+                                if let snippet = hit.snippet, !snippet.isEmpty {
+                                    Text(snippet)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(2)
+                                }
+                            }
+                        }
+                        .foregroundColor(.primary)
+                    }
+                    if searchTruncated {
+                        Text(lm.tf("sftp.search.truncated", searchHits.count))
+                            .font(.caption2).foregroundColor(.orange)
+                    } else if searchDone, searchHits.isEmpty, !searchRunning {
+                        Text(lm.t("sftp.search.empty"))
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                .listStyle(PlainListStyle())
+            }
+            .navigationBarTitle(lm.t("sftp.search.title"), displayMode: .inline)
+            .navigationBarItems(
+                trailing: Button(lm.t("common.cancel")) { showSearch = false })
+        }
+    }
+
+    private func runSearch() {
+        let query = searchQuery
+        let mode: RemoteSearchMode = searchModeIndex == 0 ? .filename : .content
+        searchRunning = true
+        searchError = nil
+        Task {
+            do {
+                let result = try await service.searchRemote(query: query, mode: mode)
+                await MainActor.run {
+                    searchHits = result.hits
+                    searchTruncated = result.truncated
+                    searchRunning = false
+                    searchDone = true
+                }
+            } catch {
+                await MainActor.run {
+                    searchError = error.localizedDescription
+                    searchRunning = false
+                    searchDone = true
+                }
+            }
+        }
+    }
+
+    /// 点开结果：先定位到所在目录，再打开文件；
+    /// 内容命中带行号时编辑器滚动到该行。目录命中直接进入。
+    private func openSearchHit(_ hit: RemoteSearchHit) {
+        showSearch = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            Task {
+                let meta = await service.remoteMeta(atPath: hit.path)
+                if meta?.isDirectory == true {
+                    await service.navigate(to: hit.path)
+                    return
+                }
+                let parent = (hit.path as NSString).deletingLastPathComponent
+                if !parent.isEmpty, parent != service.currentPath {
+                    await service.navigate(to: parent)
+                }
+                let file = meta ?? RemoteFile(name: hit.name, path: hit.path,
+                                              isDirectory: false, size: 0,
+                                              permissions: nil, modifiedAt: nil)
+                await MainActor.run {
+                    if hit.line != nil || isTextFile(file.name) {
+                        edit(file, focusLine: hit.line)
+                    } else {
+                        preview(file)
+                    }
+                }
             }
         }
     }
@@ -397,4 +789,29 @@ struct SFTPView: View {
 
 extension URL: Identifiable {
     public var id: String { absoluteString }
+}
+
+extension View {
+    /// 拖出（iOS 16+ 门控；低版本不挂载，退化为长按菜单下载）。
+    @ViewBuilder
+    func sftpDragOut(enabled: Bool,
+                     provider: @escaping () -> NSItemProvider) -> some View {
+        if enabled, #available(iOS 16.0, *) {
+            self.onDrag(provider)
+        } else {
+            self
+        }
+    }
+
+    /// 拖入（iOS 16+ 门控；低版本不挂载，退化为菜单上传）。
+    @ViewBuilder
+    func sftpDropIn(enabled: Bool, isTargeted: Binding<Bool>? = nil,
+                    perform: @escaping ([NSItemProvider]) -> Bool) -> some View {
+        if enabled, #available(iOS 16.0, *) {
+            self.onDrop(of: [UTType.data.identifier, UTType.fileURL.identifier],
+                        isTargeted: isTargeted, perform: perform)
+        } else {
+            self
+        }
+    }
 }

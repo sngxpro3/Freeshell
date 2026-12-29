@@ -38,3 +38,12 @@
 "widget.sample.host3" = "示例备份机";
 "widget.control.connect" = "连接服务器";
 "widget.control.description" = "打开 Freeshell 并连接第一台主机";
+"widget.action.command" = "命令";
+"widget.action.disconnect" = "断开";
+"widget.action.disconnect.description" = "打开 Freeshell 并断开所选主机";
+"widget.action.host" = "主机";
+"widget.action.reconnect" = "重连";
+"widget.action.reconnect.description" = "打开 Freeshell 并重新连接所选主机";
+"widget.action.snippet" = "执行片段";
+"widget.action.snippet.default" = "磁盘";
+"widget.action.snippet.description" = "打开 Freeshell、连接主机并执行片段";

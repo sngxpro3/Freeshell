@@ -15,7 +15,7 @@ No account · No subscription · No tracking · Unlimited servers · iOS 14+
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**Current version v1.0.3 (4)** · Developer: 公众号少年歌行pro
+**Current version v1.0.4 (5)** · Developer: 公众号少年歌行pro
 
 📣 Telegram channel [@sngxpost](https://t.me/sngxpost) — releases and updates
 
@@ -217,7 +217,24 @@ A FinalShell-style server status panel on your phone:
 - [ ] v1.0.3: SFTP favorites/batch/image-PDF preview/edit conflict/resume/queue pause-resume; QR share and scan import; sync conflict resolution and history restore
 - [ ] v1.0.3: widget language follows the app; parameterized shortcuts connect/run on a chosen host; Control Center widget (iOS 18+); signing expiry and update check
 
+- [ ] v1.0.4: channel QR at Settings bottom saves/shares, repo link copies; onboarding entries work with no hosts
+- [ ] v1.0.4: find-all highlights, long-press menu, OSC 8 links; symbol row press vs scroll, command bar sends
+- [ ] v1.0.4: diagnostics stage timings and advice, copied report has no address/credentials; forwarding stats
+- [ ] v1.0.4: SFTP drag & drop (iOS 16+), highlighted editing, remote search; widget/Live Activity buttons (iOS 17+)
+
 ## 📝 Changelog
+
+### v1.0.4 (5) — 2026-12-29
+
+- Settings now ends with a Telegram channel section (@sngxpost, locally generated QR code; open/copy/save/share) and the open-source repository
+- Modernized UI: card-based design language across hosts/settings/monitor, empty states and first-run onboarding
+- Terminal feel: smooth scrolling, selection handles, find-all highlighting, OSC 8 link tapping, long-press menu (copy/paste/share/open path in SFTP)
+- Keyboard bar: symbol row fires on press, frequent-command bar, per-device layout memory
+- Connection diagnostics: per-stage DNS/TCP/proxy/SSH banner/jump-hop/auth timings, failure categories with advice, redacted copyable report
+- Forwarding manager: start/stop state, connection and traffic stats, visible failure reasons (remote forwarding still disabled by library limits)
+- SFTP: drag & drop upload/download (iOS 16+), syntax-highlighted editing, remote name/content search
+- Interactive widget and Live Activity buttons (iOS 17+, deep-link fallback on older iOS)
+
 
 ### v1.0.3 (4) — 2026-12-29
 

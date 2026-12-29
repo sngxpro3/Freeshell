@@ -116,6 +116,26 @@ struct RunCommandIntent: AppIntent {
     }
 }
 
+/// 断开指定主机：与 Live Activity 断开按钮共用同一待办通道
+/// （SharedPendingActionStore，定义在 Shared/LiveActivityAttributes.swift，
+/// 主 App 与扩展共用）。意图只写待办并打开 App，不在后台断 SSH；
+/// 主 App 前台消费后关闭对应会话。小组件重连/片段意图
+/// （WidgetReconnectIntent / WidgetRunSnippetIntent）也在该共享文件。
+@available(iOS 16.0, *)
+struct DisconnectHostIntent: AppIntent {
+    static var title: LocalizedStringResource = "widget.action.disconnect"
+    static var description = IntentDescription("widget.action.disconnect.description")
+    static var openAppWhenRun: Bool = true
+
+    @Parameter(title: "intent.host.parameter")
+    var host: HostEntity
+
+    func perform() async throws -> some IntentResult {
+        SharedPendingActionStore.save(kind: .disconnect, hostID: host.id)
+        return .result()
+    }
+}
+
 @available(iOS 16.0, *)
 struct FreeshellShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {

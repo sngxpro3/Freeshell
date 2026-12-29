@@ -83,6 +83,14 @@ struct FreeshellApp: App {
 
     /// 快捷指令/控制中心待执行动作：连接指定主机（可带命令）。
     private func consumePendingAction() {
+        // 小组件/Live Activity 断开待办优先：只断开，绝不误连。
+        if let action = LiveActivityManager.shared.consumePendingWidgetAction(),
+           action.kind == .disconnect,
+           let uuid = UUID(uuidString: action.hostID),
+           let session = sessions.sessions.first(where: { $0.host.id == uuid }) {
+            Task { await sessions.closeSession(session) }
+            return
+        }
         guard let action = SharedSettings.consumePendingAction(),
               let uuid = UUID(uuidString: action.hostID) else { return }
         state.pendingCommand = action.command
@@ -90,9 +98,15 @@ struct FreeshellApp: App {
     }
 
     private func handleDeepLink(_ url: URL) {
-        // freeshell://host/<uuid> 或 freeshell://connect/<uuid>
+        // freeshell://host/<uuid>、connect/<uuid>，或 run/<uuid>?command=…（低版本小组件片段）
         guard url.scheme == "freeshell" else { return }
         let parts = url.pathComponents.filter { $0 != "/" }
+        if url.host == "run",
+           let command = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+               .queryItems?.first(where: { $0.name == "command" })?.value,
+           !command.isEmpty {
+            state.pendingCommand = command
+        }
         if let last = parts.last, let uuid = UUID(uuidString: last) {
             state.pendingDeepLinkHostID = uuid
         }

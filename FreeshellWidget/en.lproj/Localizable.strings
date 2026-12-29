@@ -38,3 +38,12 @@
 "widget.sample.host3" = "Sample Backup";
 "widget.control.connect" = "Connect Server";
 "widget.control.description" = "Open Freeshell and connect to the first host";
+"widget.action.command" = "Command";
+"widget.action.disconnect" = "Disconnect";
+"widget.action.disconnect.description" = "Open Freeshell and disconnect the selected host";
+"widget.action.host" = "Host";
+"widget.action.reconnect" = "Reconnect";
+"widget.action.reconnect.description" = "Open Freeshell and reconnect to the selected host";
+"widget.action.snippet" = "Run Snippet";
+"widget.action.snippet.default" = "Disk";
+"widget.action.snippet.description" = "Open Freeshell, connect, and run the snippet";

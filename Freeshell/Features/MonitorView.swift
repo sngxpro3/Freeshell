@@ -3,6 +3,7 @@ import FreeshellKit
 
 struct MonitorView: View {
     @EnvironmentObject var lm: LanguageManager
+    @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @ObservedObject var service: MonitorService
     var connection: SSHConnection?
     @State private var pendingDanger: DangerAction?
@@ -18,35 +19,42 @@ struct MonitorView: View {
             if let snap = service.snapshot {
                 VStack(spacing: 14) {
                     header(snap)
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                    LazyVGrid(columns: metricColumns, spacing: 12) {
                         MetricCard(title: "CPU",
                                    value: String(format: "%.1f%%", snap.cpuTotalPercent),
                                    percent: snap.cpuTotalPercent,
-                                   subtitle: lm.tf("monitor.load", snap.load1, snap.load5, snap.load15))
+                                   subtitle: lm.tf("monitor.load", snap.load1, snap.load5, snap.load15),
+                                   icon: "cpu", tint: .green)
                         MetricCard(title: lm.t("monitor.memory"),
                                    value: percentText(used: snap.memoryUsed, total: snap.memoryTotal),
                                    percent: percent(used: snap.memoryUsed, total: snap.memoryTotal),
-                                   subtitle: "\(FreeshellFormat.bytes(snap.memoryUsed)) / \(FreeshellFormat.bytes(snap.memoryTotal))")
+                                   subtitle: "\(FreeshellFormat.bytes(snap.memoryUsed)) / \(FreeshellFormat.bytes(snap.memoryTotal))",
+                                   icon: "memorychip", tint: .blue)
                         MetricCard(title: "Swap",
                                    value: percentText(used: snap.swapUsed, total: snap.swapTotal),
                                    percent: percent(used: snap.swapUsed, total: snap.swapTotal),
-                                   subtitle: "\(FreeshellFormat.bytes(snap.swapUsed)) / \(FreeshellFormat.bytes(snap.swapTotal))")
+                                   subtitle: "\(FreeshellFormat.bytes(snap.swapUsed)) / \(FreeshellFormat.bytes(snap.swapTotal))",
+                                   icon: "arrow.up.arrow.down", tint: .purple)
                         MetricCard(title: lm.t("monitor.disk"),
                                    value: percentText(used: snap.diskUsed, total: snap.diskTotal),
                                    percent: percent(used: snap.diskUsed, total: snap.diskTotal),
-                                   subtitle: "\(snap.diskMount) · \(FreeshellFormat.bytes(snap.diskUsed)) / \(FreeshellFormat.bytes(snap.diskTotal))")
+                                   subtitle: "\(snap.diskMount) · \(FreeshellFormat.bytes(snap.diskUsed)) / \(FreeshellFormat.bytes(snap.diskTotal))",
+                                   icon: "internaldrive", tint: .orange)
                         MetricCard(title: lm.t("monitor.network"),
                                    value: "↓ \(FreeshellFormat.rate(bytesPerSecond: snap.netRxRate))",
                                    percent: nil,
-                                   subtitle: "↑ \(FreeshellFormat.rate(bytesPerSecond: snap.netTxRate))")
+                                   subtitle: "↑ \(FreeshellFormat.rate(bytesPerSecond: snap.netTxRate))",
+                                   icon: "antenna.radiowaves.left.and.right",
+                                   tint: Color(red: 0.0, green: 0.58, blue: 0.55))
                         MetricCard(title: lm.t("monitor.uptime"),
                                    value: FreeshellFormat.duration(seconds: snap.uptimeSeconds),
                                    percent: nil,
-                                   subtitle: lm.tf("monitor.processes.count", snap.processCount))
+                                   subtitle: lm.tf("monitor.processes.count", snap.processCount),
+                                   icon: "clock", tint: .pink)
                     }
 
                     if service.history.count >= 2 {
-                        section(title: lm.t("monitor.trend")) {
+                        section(title: lm.t("monitor.trend"), icon: "chart.bar", tint: .green) {
                             trendRow(label: "CPU",
                                      values: service.history.map { $0.cpuTotalPercent },
                                      color: .green)
@@ -64,7 +72,7 @@ struct MonitorView: View {
                     }
 
                     if !snap.cpuPerCore.isEmpty {
-                        section(title: lm.t("monitor.cpu.cores")) {
+                        section(title: lm.t("monitor.cpu.cores"), icon: "cpu", tint: .green) {
                             ForEach(Array(snap.cpuPerCore.enumerated()), id: \.offset) { index, value in
                                 HStack(spacing: 8) {
                                     Text("CPU\(index)").font(.caption).frame(width: 52, alignment: .leading)
@@ -77,7 +85,7 @@ struct MonitorView: View {
                     }
 
                     if !snap.processes.isEmpty {
-                        section(title: lm.t("monitor.processes")) {
+                        section(title: lm.t("monitor.processes"), icon: "list.bullet", tint: .blue) {
                             ForEach(snap.processes.prefix(10)) { process in
                                 HStack {
                                     Text("\(process.pid)").font(.caption).foregroundColor(.secondary)
@@ -94,7 +102,7 @@ struct MonitorView: View {
                     }
 
                     if !snap.docker.isEmpty {
-                        section(title: "Docker") {
+                        section(title: "Docker", icon: "shippingbox", tint: .blue) {
                             ForEach(snap.docker) { container in
                                 HStack(spacing: 8) {
                                     Circle()
@@ -119,7 +127,7 @@ struct MonitorView: View {
                     }
 
                     if !snap.services.isEmpty {
-                        section(title: lm.t("monitor.services")) {
+                        section(title: lm.t("monitor.services"), icon: "gearshape", tint: .orange) {
                             ForEach(snap.services.prefix(20)) { svc in
                                 HStack(spacing: 8) {
                                     Circle()
@@ -142,24 +150,40 @@ struct MonitorView: View {
                     }
 
                     if !snap.listeningPorts.isEmpty {
-                        section(title: lm.t("monitor.ports")) {
+                        section(title: lm.t("monitor.ports"), icon: "number", tint: .purple) {
                             Text(snap.listeningPorts.map(String.init).joined(separator: ", "))
                                 .font(.caption)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
-                .padding(14)
+                .padding(16)
+                .fsContentWidth(900)
+            } else if let errorText = service.errorText {
+                EmptyStateView(icon: "exclamationmark.triangle",
+                               title: lm.t("ui.monitor.empty.title"),
+                               message: errorText)
+                    .padding(.top, 48)
+                    .fsContentWidth(560)
             } else {
-                VStack(spacing: 12) {
+                VStack(spacing: 14) {
                     ProgressView()
-                    Text(service.errorText ?? lm.t("monitor.sampling"))
+                    Text(lm.t("monitor.sampling"))
                         .font(.subheadline).foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
+                    Text(lm.t("ui.monitor.empty.message"))
+                        .font(.caption).foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(40)
+                .frame(maxWidth: .infinity)
+                .fsCard(padding: 24)
+                .padding(16)
+                .padding(.top, 32)
+                .fsContentWidth(560)
             }
         }
+        .background(FSDesign.pageBackground.edgesIgnoringSafeArea(.all))
         .alert(item: $pendingDanger) { danger in
             Alert(title: Text(lm.t("common.danger.confirm.title")),
                   message: Text(danger.title),
@@ -178,26 +202,37 @@ struct MonitorView: View {
         }
     }
 
-    private func header(_ snap: MonitorSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(snap.hostname).font(.headline)
-            Text("\(snap.osName) · \(snap.kernel)")
-                .font(.caption).foregroundColor(.secondary).lineLimit(2)
-            Text(lm.tf("monitor.updated", timeText(snap.timestamp)))
-                .font(.caption2).foregroundColor(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    /// 小屏双列、宽屏（iPad / Duo 展开）自适应多列。
+    private var metricColumns: [GridItem] {
+        horizontalSizeClass == .regular
+            ? [GridItem(.adaptive(minimum: 170, maximum: 280), spacing: 12)]
+            : [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
     }
 
-    private func section<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline)
+    private func header(_ snap: MonitorSnapshot) -> some View {
+        HStack(spacing: 12) {
+            FSIconTile(systemName: "waveform", tint: .green, size: 44)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(snap.hostname).font(.headline).lineLimit(1)
+                Text("\(snap.osName) · \(snap.kernel)")
+                    .font(.caption).foregroundColor(.secondary).lineLimit(2)
+            }
+            Spacer()
+            FSPillBadge(text: lm.tf("monitor.updated", timeText(snap.timestamp)),
+                        tint: .green)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fsCard(padding: 14)
+    }
+
+    private func section<Content: View>(title: String, icon: String, tint: Color,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            FSSectionHeader(title: title, icon: icon, tint: tint)
             content()
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.secondary.opacity(0.08))
-        .cornerRadius(12)
+        .fsCard(padding: 14)
     }
 
     private func percent(used: UInt64, total: UInt64) -> Double {

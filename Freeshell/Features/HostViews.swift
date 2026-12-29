@@ -16,8 +16,11 @@ struct HostListView: View {
     @State private var pingResults: [UUID: Double] = [:]
     @State private var showImport = false
     @State private var deployKeyHost: HostProfile?
+    @State private var diagnosticsHost: HostProfile? // 项5 诊断入口
     @State private var importText = ""
     @State private var deleteTarget: HostProfile?
+    @State private var showQRScan = false
+    @State private var infoText: String?
 
     struct HostKeyPrompt: Identifiable {
         let id = UUID()
@@ -53,9 +56,7 @@ struct HostListView: View {
         NavigationView {
             Group {
                 if state.hosts.isEmpty {
-                    EmptyStateView(icon: "server.rack",
-                                   title: lm.t("hosts.empty.title"),
-                                   message: lm.t("hosts.empty.message"))
+                    onboardingView
                 } else {
                     List {
                         Section {
@@ -67,13 +68,30 @@ struct HostListView: View {
                                     Button(action: { search = "" }) {
                                         Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
                                     }
+                                    .buttonStyle(PlainButtonStyle())
+                                    .accessibilityLabel(lm.t("ui.hosts.search.clear"))
+                                }
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 8)
+                            .background(Color(.tertiarySystemFill))
+                            .cornerRadius(10)
+                        }
+                        if filtered.isEmpty {
+                            Section {
+                                EmptyStateView(icon: "magnifyingglass",
+                                               title: lm.t("ui.hosts.search.empty.title"),
+                                               message: lm.t("ui.hosts.search.empty.message"),
+                                               actionTitle: lm.t("ui.hosts.search.clear")) {
+                                    search = ""
                                 }
                             }
                         }
                         ForEach(state.groups, id: \.self) { group in
                             let hosts = filtered.filter { ($0.group.isEmpty ? "__default__" : $0.group) == group }
                             if !hosts.isEmpty {
-                                Section(header: Text(group == "__default__" ? lm.t("hosts.group.default") : group)) {
+                                Section(header: FSSectionHeader(
+                                    title: group == "__default__" ? lm.t("hosts.group.default") : group,
+                                    icon: group == "__default__" ? "server.rack" : "folder.fill")) {
                                     ForEach(hosts) { host in
                                         hostRowWithSwipe(host)
                                     }
@@ -85,8 +103,10 @@ struct HostListView: View {
                         }
                     }
                     .listStyle(InsetGroupedListStyle())
+                    .fsContentWidth(820)
                 }
             }
+            .background(FSDesign.pageBackground.edgesIgnoringSafeArea(.all))
             .navigationBarTitle("Freeshell")
             .navigationBarItems(
                 leading: Menu {
@@ -111,8 +131,29 @@ struct HostListView: View {
                     .environmentObject(state).environmentObject(lm)
             }
             .sheet(isPresented: $showImport) { importSheet }
+            .sheet(isPresented: $showQRScan) {
+                NavigationView {
+                    QRScannerView { payload in
+                        showQRScan = false
+                        importQRHost(payload)
+                    }
+                    .navigationBarTitle(lm.t("qr.scan"), displayMode: .inline)
+                    .navigationBarItems(trailing: Button(lm.t("common.cancel")) {
+                        showQRScan = false
+                    })
+                }
+            }
+            .alert(isPresented: Binding(get: { infoText != nil },
+                                         set: { if !$0 { infoText = nil } })) {
+                Alert(title: Text(lm.t("common.done")), message: Text(infoText ?? ""),
+                      dismissButton: .default(Text(lm.t("common.ok"))))
+            }
             .sheet(item: $deployKeyHost) { host in
                 DeployKeyView(host: host)
+                    .environmentObject(state).environmentObject(lm)
+            }
+            .sheet(item: $diagnosticsHost) { host in // 项5 诊断入口
+                DiagnosticsView(host: host)
                     .environmentObject(state).environmentObject(lm)
             }
             .alert(item: $hostKeyPrompt) { prompt in
@@ -238,9 +279,8 @@ struct HostListView: View {
 
     private func hostRow(_ host: HostProfile) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: host.isFavorite ? "star.fill" : "server.rack")
-                .foregroundColor(host.isFavorite ? .yellow : .accentColor)
-                .frame(width: 28)
+            FSIconTile(systemName: host.isFavorite ? "star.fill" : "server.rack",
+                       tint: host.isFavorite ? .orange : .accentColor, size: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(host.name.isEmpty ? host.hostname : host.name)
                     .font(.headline).lineLimit(1)
@@ -257,9 +297,8 @@ struct HostListView: View {
             }
             Spacer()
             if let ping = pingResults[host.id] {
-                Text(String(format: "%.0f ms", ping))
-                    .font(.caption2)
-                    .foregroundColor(ping < 100 ? .green : (ping < 300 ? .orange : .red))
+                FSPillBadge(text: String(format: "%.0f ms", ping),
+                            tint: ping < 100 ? .green : (ping < 300 ? .orange : .red))
             }
             if connectingHost?.id == host.id {
                 ProgressView()
@@ -273,6 +312,7 @@ struct HostListView: View {
             .frame(width: 0)
             .opacity(0)
         }
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onTapGesture { connect(host) }
         .contextMenu {
@@ -298,12 +338,62 @@ struct HostListView: View {
             Button(action: { deployKeyHost = host }) {
                 Label(lm.t("deploykey.title"), systemImage: "key")
             }
+            Button(action: { diagnosticsHost = host }) { // 项5 诊断入口
+                Label(lm.t("diag.title"), systemImage: "waveform.path.ecg")
+            }
             Button(action: { ping(host) }) {
                 Label(lm.t("hosts.ping"), systemImage: "antenna.radiowaves.left.and.right")
             }
             Button(action: { deleteTarget = host }) {
                 Label(lm.t("common.delete"), systemImage: "trash")
             }
+        }
+    }
+
+    /// 首次引导：无主机时给出添加 / 导入 / 扫码三条路径，老用户有主机后不再出现。
+    private var onboardingView: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                EmptyStateView(icon: "server.rack",
+                               title: lm.t("hosts.empty.title"),
+                               message: lm.t("hosts.empty.message"))
+                FSActionRow(icon: "plus.circle.fill", tint: .accentColor,
+                            title: lm.t("ui.hosts.add.title"),
+                            subtitle: lm.t("ui.hosts.add.subtitle")) {
+                    showAdd = true
+                }
+                FSActionRow(icon: "square.and.arrow.down.fill", tint: Color(red: 0.0, green: 0.58, blue: 0.55),
+                            title: lm.t("hosts.import.sshconfig"),
+                            subtitle: lm.t("ui.hosts.import.subtitle")) {
+                    showImport = true
+                }
+                FSActionRow(icon: "qrcode.viewfinder", tint: .purple,
+                            title: lm.t("qr.scan"),
+                            subtitle: lm.t("ui.hosts.scan.subtitle")) {
+                    showQRScan = true
+                }
+                Label(lm.t("ui.hosts.onboarding.note"), systemImage: "lock.shield")
+                    .font(.caption).foregroundColor(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 4)
+            }
+            .padding(16)
+            .fsContentWidth(560)
+        }
+    }
+
+    /// 扫码导入主机（与设置页同一解析路径，二维码不含凭据）。
+    private func importQRHost(_ payload: String) {
+        do {
+            let host = try ExportImport.host(fromQRPayload: payload)
+            state.hosts.append(host)
+            state.save()
+            infoText = lm.tf("qr.imported",
+                             host.name.isEmpty ? host.hostname : host.name)
+        } catch {
+            alertText = error.localizedDescription
         }
     }
 

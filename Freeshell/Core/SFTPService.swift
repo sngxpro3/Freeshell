@@ -31,6 +31,22 @@ struct TransferItem: Identifiable {
     var progress: Double { totalBytes == 0 ? 1 : Double(doneBytes) / Double(totalBytes) }
 }
 
+/// 远程搜索模式：按文件名（find）/ 按内容（grep 固定文本）。
+enum RemoteSearchMode {
+    case filename, content
+}
+
+/// 一条远程搜索结果。content 模式带行号与命中行摘要，
+/// 点开时定位到编辑器对应行；filename 模式 line/snippet 为 nil。
+struct RemoteSearchHit: Identifiable, Equatable {
+    var id: String { "\(path):\(line ?? 0)" }
+    var path: String
+    var name: String { (path as NSString).lastPathComponent }
+    var isDirectory: Bool
+    var line: Int?
+    var snippet: String?
+}
+
 /// SFTP 文件操作：浏览/上传/下载（队列+断点续传+冲突策略）/新建/重命名/删除/
 /// chmod（exec 兜底）/文本读写（编辑冲突检测）。
 final class SFTPService: ObservableObject {
@@ -359,11 +375,15 @@ final class SFTPService: ObservableObject {
 
     // MARK: - 上传（断点续传）
 
+    /// 上传单个文件。toDirectory 为 nil 时传到当前目录；
+    /// 拖放到目录行时传该目录路径（项9）。
     @MainActor
-    func upload(localURL: URL, policy: TransferConflictPolicy = .resume) async {
+    func upload(localURL: URL, policy: TransferConflictPolicy = .resume,
+                toDirectory: String? = nil) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             enqueue { [weak self] in
-                await self?.performUpload(localURL: localURL, policy: policy)
+                await self?.performUpload(localURL: localURL, policy: policy,
+                                          toDirectory: toDirectory)
                 continuation.resume()
             }
         }
@@ -371,22 +391,25 @@ final class SFTPService: ObservableObject {
 
     /// 批量上传（入队串行执行）。
     @MainActor
-    func uploadBatch(localURLs: [URL], policy: TransferConflictPolicy = .resume) async {
+    func uploadBatch(localURLs: [URL], policy: TransferConflictPolicy = .resume,
+                     toDirectory: String? = nil) async {
         for url in localURLs {
-            await upload(localURL: url, policy: policy)
+            await upload(localURL: url, policy: policy, toDirectory: toDirectory)
         }
     }
 
     @MainActor
     private func performUpload(localURL: URL,
-                               policy: TransferConflictPolicy) async {
+                               policy: TransferConflictPolicy,
+                               toDirectory: String? = nil) async {
         guard let client else { return }
         let accessing = localURL.startAccessingSecurityScopedResource()
         defer { if accessing { localURL.stopAccessingSecurityScopedResource() } }
         var name = localURL.lastPathComponent
         let size = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size]
             as? NSNumber)?.uint64Value ?? 0
-        var remotePath = joinPath(currentPath, name)
+        let targetDirectory = toDirectory ?? currentPath
+        var remotePath = joinPath(targetDirectory, name)
         let existing = await remoteMeta(atPath: remotePath)
         var offset: UInt64 = 0
         var truncate = true
@@ -396,7 +419,7 @@ final class SFTPService: ObservableObject {
                 return
             case .rename:
                 name = uniqueName(name)
-                remotePath = joinPath(currentPath, name)
+                remotePath = joinPath(targetDirectory, name)
             case .resume where existing.size > 0 && existing.size < size:
                 offset = existing.size
                 truncate = false
@@ -501,6 +524,100 @@ final class SFTPService: ObservableObject {
             try await remote.write(buffer, at: 0)
         }
         await reload()
+    }
+
+    // MARK: - 远程搜索（find / grep，项9）
+
+    /// 在当前目录下递归搜索。结果上限 limit 条，超出时 truncated=true。
+    ///
+    /// 防注入：查询词与路径一律 shellQuoted 单引号转义后才拼进命令；
+    /// 内容搜索用 grep -F 固定文本（不把查询当正则，避免正则注入与
+    /// 灾难性回溯）；文件名搜索把 glob 元字符逐个反斜杠转义后再引用。
+    /// 查询含换行直接拒绝（grep -F 多行会被当作多个模式）。
+    /// 另有三重上限：head 截断输出行数、exec 响应 1MB、单文件命中
+    /// 上限（grep -m），并跳过 .git / node_modules 等大目录与二进制文件。
+    /// 注意：远端无 find/grep（极少数精简系统）时返回空结果而非报错，
+    /// 因为管道退出码取 head；UI 空状态文案需覆盖此情形。
+    func searchRemote(query rawQuery: String, mode: RemoteSearchMode,
+                      limit: Int = 200) async throws
+        -> (hits: [RemoteSearchHit], truncated: Bool) {
+        guard let connection else {
+            throw FreeshellError.message(L10n.t("sftp.notconnected"))
+        }
+        let query = rawQuery.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty, query.count <= 200,
+              !query.contains("\n"), !query.contains("\r") else {
+            throw FreeshellError.message(L10n.t("sftp.search.invalid"))
+        }
+        let cappedLimit = min(max(limit, 1), 500)
+        // find 的起始路径若以 - 开头会被当选项；相对路径补 ./ 前缀。
+        var root = currentPath
+        if !root.hasPrefix("/"), !root.hasPrefix(".") { root = "./" + root }
+        let quotedRoot = TerminalSession.shellQuoted(root)
+        let command: String
+        switch mode {
+        case .filename:
+            let pattern = "*" + Self.globEscaped(query) + "*"
+            command = "find \(quotedRoot)"
+                + " \\( -name .git -o -name node_modules -o -name .cache \\) -prune"
+                + " -o -iname \(TerminalSession.shellQuoted(pattern)) -print 2>/dev/null"
+                + " | head -n \(cappedLimit + 1)"
+        case .content:
+            command = "grep -r -n -I -s -F -m 5"
+                + " --exclude-dir=.git --exclude-dir=node_modules"
+                + " --exclude-dir=.cache --exclude-dir=vendor"
+                + " -e \(TerminalSession.shellQuoted(query))"
+                + " -- \(quotedRoot) 2>/dev/null"
+                + " | head -n \(cappedLimit + 1)"
+        }
+        let output = try await connection.exec(command,
+                                               maxResponseSize: 1024 * 1024)
+        var lines = output.split(separator: "\n", omittingEmptySubsequences: true)
+            .map(String.init)
+        let truncated = lines.count > cappedLimit
+        if truncated { lines = Array(lines.prefix(cappedLimit)) }
+        switch mode {
+        case .filename:
+            // find 不区分文件/目录；以远端元数据确认代价太高，
+            // 这里按“无扩展名且后续点开时再判定”处理：先标为文件，
+            // 点开时若父目录列表显示为目录则改为进入目录（见 SFTPView）。
+            let hits = lines.map {
+                RemoteSearchHit(path: $0, isDirectory: false, line: nil, snippet: nil)
+            }
+            return (hits, truncated)
+        case .content:
+            // grep 输出 path:line:content；路径含冒号时非贪婪匹配
+            // 可能误切，属已知限制（内容摘要截断展示，不影响定位行号
+            // 的常见情形）。
+            let pattern = "^(.+?):([0-9]+):(.*)$"
+            let regex = try? NSRegularExpression(pattern: pattern)
+            var hits: [RemoteSearchHit] = []
+            for line in lines {
+                let nsLine = line as NSString
+                guard let regex,
+                      let match = regex.firstMatch(
+                        in: line, range: NSRange(location: 0, length: nsLine.length)),
+                      match.numberOfRanges == 4 else { continue }
+                let path = nsLine.substring(with: match.range(at: 1))
+                let lineNumber = Int(nsLine.substring(with: match.range(at: 2)))
+                var snippet = nsLine.substring(with: match.range(at: 3))
+                    .trimmingCharacters(in: .whitespaces)
+                if snippet.count > 300 { snippet = String(snippet.prefix(300)) + "…" }
+                hits.append(RemoteSearchHit(path: path, isDirectory: false,
+                                            line: lineNumber, snippet: snippet))
+            }
+            return (hits, truncated)
+        }
+    }
+
+    /// 转义 find -iname 的 glob 元字符，使查询按字面匹配。
+    private static func globEscaped(_ value: String) -> String {
+        var result = ""
+        for character in value {
+            if "*?[]\\".contains(character) { result.append("\\") }
+            result.append(character)
+        }
+        return result
     }
 
     func close() async {

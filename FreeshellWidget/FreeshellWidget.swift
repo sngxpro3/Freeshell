@@ -23,12 +23,15 @@
 //    可在 iOS 16+ 用 AppIntentConfiguration（App Intents）实现，
 //    或补 IntentDefinition 走 IntentConfiguration，届时只换
 //    configuration 构造与 Provider 的参数读取，渲染层不用动。
-//  - iOS 17 交互按钮：本版不实现，只做深链（widgetURL / Link）。
-//    原因：交互按钮（Button(intent:)）需要 AppIntent 在扩展内执行，
-//    而“刷新”意味着重新 SSH 采样，扩展进程拿不到主 App 的会话与
-//    凭据上下文，硬做只能重读旧快照，等于假刷新。后续若主 App
-//    提供后台采样入口，可加一个只触发 reloadTimelines 的
-//    AppIntent 并在 iOS 17 门控下放按钮。
+//  - iOS 17 交互按钮（项11）：重连 / 执行片段用 Button(intent:)，
+//    意图只把动作写进 App Group 待办（SharedPendingActionStore）
+//    并打开主 App 执行，扩展不长连 SSH、不持有凭据，也不做
+//    “假刷新”采样。iOS 14–16 退化为深链（重连进主机页；片段
+//    深链 freeshell://run/<uuid>?command=… 待主 App 解析命令，
+//    接入前只连接不执行）。Live Activity 同理：iOS 17+ 显示
+//    重连/断开按钮（LiveActivityIntent 写待办 + 打开 App），
+//    低版本只显示状态。片段内容取 App Group 中主 App 写入的
+//    用户片段，未写时用默认只读片段 df -h。
 //  - 多语言：全部文案走 NSLocalizedString（zh-Hans / en，默认跟随
 //    系统）；代码里不硬编码中文字符串，注释除外。
 //    注意：主 App 内的手动语言切换（LanguageManager）不会自动作用
@@ -41,6 +44,9 @@
 
 import WidgetKit
 import SwiftUI
+#if canImport(AppIntents)
+import AppIntents
+#endif
 #if canImport(ActivityKit)
 import ActivityKit
 #endif
@@ -278,6 +284,130 @@ private func deepLink(for host: WidgetHostSnapshot?) -> URL? {
     return URL(string: "freeshell://")
 }
 
+/// 片段深链（iOS 14–16 退化路径）：主 App 现有深链处理会连接
+/// 该主机；command 参数待主 App 解析后发送（父级整合点）。
+private func snippetDeepLink(for host: WidgetHostSnapshot,
+                             command: String) -> URL? {
+    var components = URLComponents()
+    components.scheme = "freeshell"
+    components.host = "run"
+    components.path = "/\(host.id.uuidString)"
+    components.queryItems = [URLQueryItem(name: "command", value: command)]
+    return components.url
+}
+
+// MARK: - 交互按钮（iOS 17+ Button(intent:)，低版本深链）
+
+/// 重连 + 执行片段按钮组。意图定义在 Shared/LiveActivityAttributes.swift
+/// （主 App 与扩展共用同一份源码）；只写 App Group 待办并打开主 App，
+/// App Group 失效时待办静默丢弃、仍打开 App，不崩溃。
+private struct HostActionButtons: View {
+    let host: WidgetHostSnapshot
+
+    private var snippet: (name: String?, command: String) {
+        SharedPendingActionStore.widgetSnippet()
+    }
+
+    private var snippetLabel: String {
+        snippet.name ?? L("widget.action.snippet.default")
+    }
+
+    @ViewBuilder
+    var body: some View {
+        #if compiler(>=5.9) && canImport(AppIntents)
+        if #available(iOSApplicationExtension 17.0, *) {
+            HStack(spacing: 8) {
+                Button(intent: WidgetReconnectIntent(
+                    hostID: host.id.uuidString)) {
+                    actionLabel(L("widget.action.reconnect"),
+                                systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+                Button(intent: WidgetRunSnippetIntent(
+                    hostID: host.id.uuidString, command: snippet.command)) {
+                    actionLabel(snippetLabel, systemImage: "terminal")
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+            }
+        } else {
+            deepLinkButtons
+        }
+        #else
+        deepLinkButtons
+        #endif
+    }
+
+    private var deepLinkButtons: some View {
+        HStack(spacing: 8) {
+            if let url = deepLink(for: host) {
+                Link(destination: url) {
+                    actionLabel(L("widget.action.reconnect"),
+                                systemImage: "arrow.clockwise")
+                }
+            }
+            if let url = snippetDeepLink(for: host, command: snippet.command) {
+                Link(destination: url) {
+                    actionLabel(snippetLabel, systemImage: "terminal")
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func actionLabel(_ text: String, systemImage: String) -> some View {
+        Label(text, systemImage: systemImage)
+            .font(.system(size: 11, weight: .semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .background(Color.secondary.opacity(0.16))
+            .clipShape(Capsule())
+    }
+}
+
+/// Live Activity 按钮组：iOS 17+ 才显示（LiveActivityIntent），
+/// 低版本只显示状态（不放深链按钮，避免误触断开预期落空）。
+private struct LiveActivityActionButtons: View {
+    let hostID: String
+    let connected: Bool
+
+    @ViewBuilder
+    var body: some View {
+        #if compiler(>=5.9) && canImport(AppIntents)
+        if #available(iOSApplicationExtension 17.0, *) {
+            HStack(spacing: 8) {
+                Button(intent: LiveActivityReconnectIntent(hostID: hostID)) {
+                    label(L("widget.action.reconnect"),
+                          systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+                if connected {
+                    Button(intent: LiveActivityDisconnectIntent(hostID: hostID)) {
+                        label(L("widget.action.disconnect"),
+                              systemImage: "xmark.circle")
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+        } else {
+            EmptyView()
+        }
+        #else
+        EmptyView()
+        #endif
+    }
+
+    private func label(_ text: String, systemImage: String) -> some View {
+        Label(text, systemImage: systemImage)
+            .font(.system(size: 12, weight: .semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(Color.secondary.opacity(0.18))
+            .clipShape(Capsule())
+    }
+}
+
 // MARK: - 通用小部件视图
 
 /// 在线状态点：绿 = 在线，红 = 离线。
@@ -473,15 +603,9 @@ private struct SmallView: View {
                 MetricBar(label: L("widget.disk_short"), value: host.diskPercent, warn: 80, critical: 92)
             }
 
-            HStack(spacing: 8) {
-                Text("↓ \(Fmt.rate(host.netRxRate))")
-                    .lineLimit(1)
-                Text("↑ \(Fmt.rate(host.netTxRate))")
-                    .lineLimit(1)
-            }
-            .font(.system(size: 10, design: .rounded))
-            
-            .foregroundColor(.secondary)
+            // 小尺寸空间有限：操作按钮行替代网络速率行
+            // （速率在中/大尺寸仍显示）。
+            HostActionButtons(host: host)
 
             HStack(spacing: 8) {
                 Text(Lf("widget.load_value", Fmt.load(host.load1)))
@@ -567,7 +691,10 @@ private struct HostListView: View {
     var detailed: Bool = false
 
     var body: some View {
-        let visibleHosts = Array(entry.hosts.prefix(maxHosts))
+        // 中尺寸加操作按钮行后只放 2 台，避免挤爆版式；
+        // 大尺寸详细行仍放满 maxHosts 台。
+        let effectiveMax = detailed ? maxHosts : max(1, maxHosts - 1)
+        let visibleHosts = Array(entry.hosts.prefix(effectiveMax))
         let hiddenCount = entry.hosts.count - visibleHosts.count
 
         VStack(alignment: .leading, spacing: detailed ? 8 : 6) {
@@ -580,6 +707,10 @@ private struct HostListView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(entry.onlineCount == entry.hosts.count ? .green : .orange)
                     .lineLimit(1)
+            }
+
+            if let first = entry.firstHost {
+                HostActionButtons(host: first)
             }
 
             ForEach(visibleHosts) { host in
@@ -828,6 +959,7 @@ struct ServerStatusWidget: Widget {
 struct SessionLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: SessionActivityAttributes.self) { context in
+            VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Circle()
                     .fill(context.state.connected ? Color.green : Color.orange)
@@ -844,6 +976,9 @@ struct SessionLiveActivityWidget: Widget {
                         .font(.system(.caption, design: .monospaced))
                         .foregroundColor(.secondary)
                 }
+            }
+            LiveActivityActionButtons(hostID: context.attributes.hostID,
+                                      connected: context.state.connected)
             }
             .padding(14)
             .widgetURL(URL(string: "freeshell://host/\(context.attributes.hostID)"))
@@ -865,8 +1000,13 @@ struct SessionLiveActivityWidget: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text(context.state.statusText)
-                        .font(.caption).foregroundColor(.secondary).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(context.state.statusText)
+                            .font(.caption).foregroundColor(.secondary).lineLimit(1)
+                        LiveActivityActionButtons(
+                            hostID: context.attributes.hostID,
+                            connected: context.state.connected)
+                    }
                 }
             } compactLeading: {
                 Circle()
