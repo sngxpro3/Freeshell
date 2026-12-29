@@ -314,19 +314,29 @@ private final class CloseOnce {
     }
 }
 
-: ChannelInboundHandler {
+final class GlueHandler: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
     private let peer: Channel
-    init(peer: Channel) { self.peer = peer }
+    private let onBytes: (Int) -> Void
+    private let onClose: () -> Void
+    init(peer: Channel, onBytes: @escaping (Int) -> Void, onClose: @escaping () -> Void) {
+        self.peer = peer
+        self.onBytes = onBytes
+        self.onClose = onClose
+    }
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        peer.writeAndFlush(unwrapInboundIn(data), promise: nil)
+        let buffer = unwrapInboundIn(data)
+        onBytes(buffer.readableBytes)
+        peer.writeAndFlush(buffer, promise: nil)
     }
     func channelInactive(context: ChannelHandlerContext) {
+        onClose()
         peer.close(promise: nil)
         context.fireChannelInactive()
     }
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        onClose()
         peer.close(promise: nil)
         context.close(promise: nil)
     }
