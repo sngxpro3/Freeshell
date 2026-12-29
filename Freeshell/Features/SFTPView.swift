@@ -38,6 +38,14 @@ struct SFTPView: View {
     @State private var searchRunning = false
     @State private var searchDone = false
     @State private var searchError: String?
+    // 树状视图（v1.0.7）：模式记忆、展开集、子项缓存、加载中集、截断提示。
+    @AppStorage("sftp.treeMode") private var treeMode = false
+    @AppStorage("sftp.showHidden") private var showHidden = true
+    @State private var treeExpanded: Set<String> = ["/"]
+    @State private var treeChildren: [String: [RemoteFile]] = [:]
+    @State private var treeLoading: Set<String> = []
+    @State private var treeTruncated = false
+    @State private var treeExpandingAll = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -49,9 +57,15 @@ struct SFTPView: View {
                     .font(.caption).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 if service.isLoading { ProgressView() }
-                Button(action: { Task { await service.reload() } }) {
+                Button(action: { refresh() }) {
                     Image(systemName: "arrow.clockwise")
                 }
+                Button(action: { setTreeMode(!treeMode) }) {
+                    Image(systemName: treeMode
+                          ? "list.bullet" : "list.bullet.indent")
+                }
+                .accessibilityLabel(lm.t(treeMode
+                                         ? "sftp.view.list" : "sftp.view.tree"))
                 Button(action: { showSearch = true }) {
                     Image(systemName: "magnifyingglass")
                 }
@@ -65,6 +79,21 @@ struct SFTPView: View {
                     }
                     Button(action: { showSearch = true }) {
                         Label(lm.t("sftp.search.title"), systemImage: "magnifyingglass")
+                    }
+                    if treeMode {
+                        Button(action: { expandAllTree() }) {
+                            Label(lm.t("sftp.tree.expandAll"),
+                                  systemImage: "chevron.down.circle")
+                        }
+                        Button(action: { collapseAllTree() }) {
+                            Label(lm.t("sftp.tree.collapseAll"),
+                                  systemImage: "chevron.right.circle")
+                        }
+                    }
+                    Button(action: { showHidden.toggle() }) {
+                        Label(lm.t(showHidden
+                                    ? "sftp.hidden.hide" : "sftp.hidden.show"),
+                              systemImage: showHidden ? "eye.slash" : "eye")
                     }
                     Button(action: toggleFavoriteCurrent) {
                         Label(lm.t(isCurrentFavorite
@@ -95,6 +124,16 @@ struct SFTPView: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background(Color.secondary.opacity(0.08))
+
+            if treeMode {
+                breadcrumbBar
+                if treeTruncated {
+                    Text(lm.tf("sftp.tree.truncated",
+                               SFTPTreePolicy.expandAllMaxNodes))
+                        .font(.caption2).foregroundColor(.orange)
+                        .padding(.horizontal, 12).padding(.vertical, 4)
+                }
+            }
 
             dropHintBar
 
@@ -135,12 +174,7 @@ struct SFTPView: View {
                 .padding(.horizontal, 12).padding(.vertical, 6)
             }
 
-            List {
-                ForEach(service.files) { file in
-                    fileRow(file)
-                }
-            }
-            .listStyle(PlainListStyle())
+            contentView
             .fsContentWidth(920)
             .sftpDropIn(enabled: true, isTargeted: $dropTargeted) { providers in
                 handleDrop(providers, toDirectory: nil)
@@ -157,6 +191,12 @@ struct SFTPView: View {
                 Text(error).font(.caption).foregroundColor(.red)
                     .padding(8)
             }
+        }
+        .onAppear {
+            if treeMode { ensureTreeLoaded() }
+        }
+        .onChange(of: service.currentPath) { _ in
+            if treeMode { syncTreeToCurrent() }
         }
         .sheet(isPresented: $showUploadPicker) {
             MultiDocumentPicker { urls in
@@ -279,6 +319,240 @@ struct SFTPView: View {
         }
     }
 
+    /// 隐藏文件开关（FinalShell 式）：关时过滤点文件，树与列表一致。
+    private var visibleFiles: [RemoteFile] {
+        showHidden ? service.files
+            : service.files.filter { !$0.name.hasPrefix(".") }
+    }
+
+    /// 宽屏（iPad/Duo 展开/横屏）树与当前目录列表并排；
+    /// 窄屏树占满内容区，可用顶部按钮折叠回列表（抽屉式切换）。
+    @ViewBuilder
+    private var contentView: some View {
+        GeometryReader { geo in
+            if treeMode && geo.size.width >= 700 {
+                HStack(spacing: 0) {
+                    treeList.frame(width: min(340, geo.size.width * 0.42))
+                    Divider()
+                    fileList
+                }
+            } else if treeMode {
+                treeList
+            } else {
+                fileList
+            }
+        }
+    }
+
+    private var treeList: some View {
+        List {
+            if treeChildren["/"] == nil {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text(lm.t("sftp.tree.loading"))
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+            ForEach(treeRows, id: \.file.path) { row in
+                treeRow(row)
+            }
+        }
+        .listStyle(PlainListStyle())
+    }
+
+    private var fileList: some View {
+        List {
+            ForEach(visibleFiles) { file in
+                fileRow(file)
+            }
+        }
+        .listStyle(PlainListStyle())
+    }
+
+    // MARK: - 树状视图（v1.0.7）
+
+    private struct TreeRow {
+        var file: RemoteFile
+        var depth: Int
+    }
+
+    /// 可见行扁平化：从根子项递归展开集，节点数封顶防卡死。
+    private var treeRows: [TreeRow] {
+        var rows: [TreeRow] = []
+        func walk(_ path: String, depth: Int) {
+            guard rows.count < SFTPTreePolicy.maxVisibleNodes else { return }
+            for child in treeChildren[path] ?? []
+            where showHidden || !child.name.hasPrefix(".") {
+                rows.append(TreeRow(file: child, depth: depth))
+                if child.isDirectory, treeExpanded.contains(child.path) {
+                    walk(child.path, depth: depth + 1)
+                }
+                if rows.count >= SFTPTreePolicy.maxVisibleNodes { return }
+            }
+        }
+        walk("/", depth: 0)
+        return rows
+    }
+
+    @ViewBuilder
+    private func treeRow(_ row: TreeRow) -> some View {
+        HStack(spacing: 4) {
+            Spacer().frame(width: CGFloat(row.depth) * 14)
+            if row.file.isDirectory {
+                Button(action: { toggleTreeNode(row.file) }) {
+                    if treeLoading.contains(row.file.path) {
+                        ProgressView().frame(width: 20, height: 20)
+                    } else {
+                        Image(systemName: treeExpanded.contains(row.file.path)
+                              ? "chevron.down" : "chevron.right")
+                            .font(.caption.bold())
+                            .frame(width: 20, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                }
+                .buttonStyle(PlainButtonStyle())
+                .accessibilityLabel(lm.t(treeExpanded.contains(row.file.path)
+                                         ? "sftp.tree.collapse"
+                                         : "sftp.tree.expand"))
+            } else {
+                Spacer().frame(width: 20)
+            }
+            fileRow(row.file)
+        }
+        .background(service.currentPath == row.file.path
+                    ? Color.accentColor.opacity(0.08) : Color.clear)
+    }
+
+    private var breadcrumbBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) {
+                ForEach(SFTPTreePolicy.breadcrumbs(for: service.currentPath),
+                        id: \.path) { crumb in
+                    Button(action: {
+                        Task { await service.navigate(to: crumb.path) }
+                    }) {
+                        Text(crumb.name)
+                            .font(.caption.bold())
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(crumb.path == service.currentPath
+                                        ? Color.accentColor.opacity(0.15)
+                                        : Color.clear)
+                            .cornerRadius(6)
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    if crumb.path != service.currentPath {
+                        Image(systemName: "chevron.right")
+                            .font(.caption2).foregroundColor(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+        }
+        .background(Color.secondary.opacity(0.05))
+    }
+
+    private func setTreeMode(_ enabled: Bool) {
+        treeMode = enabled
+        if enabled { ensureTreeLoaded() }
+    }
+
+    private func refresh() {
+        if treeMode {
+            let expanded = treeExpanded
+            treeChildren = [:]
+            treeTruncated = false
+            Task {
+                await loadTreeNode("/")
+                for path in expanded.sorted()
+                where path != "/" && treeExpanded.contains(path) {
+                    await loadTreeNode(path)
+                }
+                await service.reload()
+            }
+        } else {
+            Task { await service.reload() }
+        }
+    }
+
+    private func ensureTreeLoaded() {
+        treeExpanded.insert("/")
+        Task {
+            await loadTreeNode("/")
+            syncTreeToCurrent()
+        }
+    }
+
+    /// 当前目录变化（点名称/面包屑/收藏/搜索）后展开祖先并懒加载。
+    private func syncTreeToCurrent() {
+        let ancestors = SFTPTreePolicy.ancestors(of: service.currentPath)
+        for path in ancestors { treeExpanded.insert(path) }
+        Task {
+            for path in ancestors {
+                await loadTreeNode(path)
+            }
+        }
+    }
+
+    @MainActor
+    private func loadTreeNode(_ path: String) async {
+        guard treeChildren[path] == nil, !treeLoading.contains(path) else { return }
+        treeLoading.insert(path)
+        let children = await service.treeChildren(at: path)
+        treeLoading.remove(path)
+        if let children {
+            treeChildren[path] = children
+        } else {
+            treeExpanded.remove(path)
+        }
+    }
+
+    private func toggleTreeNode(_ file: RemoteFile) {
+        if treeExpanded.contains(file.path) {
+            treeExpanded.remove(file.path)
+        } else if SFTPTreePolicy.canExpand(path: file.path) {
+            treeExpanded.insert(file.path)
+            Task { await loadTreeNode(file.path) }
+        } else {
+            treeTruncated = true
+        }
+    }
+
+    /// 全部展开：从根 BFS，深度/节点双上限，超出截断提示。
+    private func expandAllTree() {
+        guard !treeExpandingAll else { return }
+        treeExpandingAll = true
+        treeTruncated = false
+        Task { @MainActor in
+            var queue = ["/"]
+            var loaded = 0
+            while !queue.isEmpty {
+                let path = queue.removeFirst()
+                await loadTreeNode(path)
+                treeExpanded.insert(path)
+                for child in treeChildren[path] ?? [] where child.isDirectory {
+                    loaded += 1
+                    if SFTPTreePolicy.expandAllShouldDescend(
+                        path: child.path, loadedNodes: loaded) {
+                        queue.append(child.path)
+                    } else {
+                        treeTruncated = true
+                    }
+                }
+                if loaded >= SFTPTreePolicy.expandAllMaxNodes {
+                    treeTruncated = true
+                    break
+                }
+            }
+            treeExpandingAll = false
+        }
+    }
+
+    private func collapseAllTree() {
+        treeExpanded = ["/"]
+        treeTruncated = false
+        syncTreeToCurrent()
+    }
+
     private func fileRow(_ file: RemoteFile) -> some View {
         HStack(spacing: 10) {
             if selectMode, !file.isDirectory {
@@ -333,6 +607,13 @@ struct SFTPView: View {
             }
         }
         .contextMenu {
+            Button(action: {
+                if file.isDirectory {
+                    Task { await service.navigate(to: file.path) }
+                } else {
+                    preview(file)
+                }
+            }) { Label(lm.t("sftp.open"), systemImage: "arrow.up.forward.app") }
             if !file.isDirectory {
                 Button(action: {
                     Task {

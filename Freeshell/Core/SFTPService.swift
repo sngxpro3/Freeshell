@@ -142,6 +142,21 @@ final class SFTPService: ObservableObject {
         return listing?.first { $0.name == name }
     }
 
+    /// 树状视图懒加载：列指定目录子项，不改变 currentPath/files。
+    /// 失败返回 nil 并写入 errorText，调用方保持节点收起。
+    @MainActor
+    func treeChildren(at path: String) async -> [RemoteFile]? {
+        guard let client else { return nil }
+        do {
+            let children = try await listFiles(at: path, client: client)
+            errorText = nil
+            return children
+        } catch {
+            errorText = error.localizedDescription
+            return nil
+        }
+    }
+
     func joinPath(_ base: String, _ name: String) -> String {
         if name.hasPrefix("/") { return name }
         return base.hasSuffix("/") ? base + name : base + "/" + name

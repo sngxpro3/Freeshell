@@ -227,6 +227,7 @@ A FinalShell-style server status panel on your phone:
 ### v1.0.7 (8) — 2026-12-29
 
 - Fix the terminal shortcut menu (command bar + core keys + symbol row) appearing twice; exactly one copy remains, and the non-focused split pane hides it correctly across keyboard show/hide, session switching and rotation
+- SFTP tree view: lazy expand/collapse from root, breadcrumb navigation, capped expand-all, switchable with list view
 
 ### v1.0.6 (7) — 2026-12-29
 

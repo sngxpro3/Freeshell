@@ -709,3 +709,14 @@
 "snippets.package.resolution.skip" = "Skip";
 "snippets.package.resolution.overwrite" = "Overwrite";
 "snippets.package.resolution.rename" = "Rename";
+"sftp.view.list" = "List view";
+"sftp.view.tree" = "Tree view";
+"sftp.tree.expand" = "Expand";
+"sftp.tree.collapse" = "Collapse";
+"sftp.tree.expandAll" = "Expand all";
+"sftp.tree.collapseAll" = "Collapse all";
+"sftp.tree.loading" = "Loading directory tree…";
+"sftp.tree.truncated" = "Too many directories; expansion truncated (max %d directories)";
+"sftp.hidden.show" = "Show hidden files";
+"sftp.hidden.hide" = "Hide hidden files";
+"sftp.open" = "Open";

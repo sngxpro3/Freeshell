@@ -709,3 +709,14 @@
 "snippets.package.resolution.skip" = "跳过";
 "snippets.package.resolution.overwrite" = "覆盖";
 "snippets.package.resolution.rename" = "改名";
+"sftp.view.list" = "列表视图";
+"sftp.view.tree" = "树状视图";
+"sftp.tree.expand" = "展开";
+"sftp.tree.collapse" = "收起";
+"sftp.tree.expandAll" = "全部展开";
+"sftp.tree.collapseAll" = "全部收起";
+"sftp.tree.loading" = "正在加载目录树…";
+"sftp.tree.truncated" = "目录过多，已按上限截断展开（最多 %d 个目录）";
+"sftp.hidden.show" = "显示隐藏文件";
+"sftp.hidden.hide" = "隐藏隐藏文件";
+"sftp.open" = "打开";
