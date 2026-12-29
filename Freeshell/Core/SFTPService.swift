@@ -225,10 +225,17 @@ final class SFTPService: ObservableObject {
         transfers.removeAll { $0.finished || $0.failed || $0.state == "cancelled" }
     }
 
-    @MainActor
-    private func updateTransfer(_ id: UUID, _ mutate: (inout TransferItem) -> Void) {
-        if let idx = transfers.firstIndex(where: { $0.id == id }) {
-            mutate(&transfers[idx])
+    private func updateTransfer(_ id: UUID, _ mutate: @escaping (inout TransferItem) -> Void) {
+        let apply = { [weak self] in
+            guard let self else { return }
+            if let idx = self.transfers.firstIndex(where: { $0.id == id }) {
+                mutate(&self.transfers[idx])
+            }
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
         }
     }
 

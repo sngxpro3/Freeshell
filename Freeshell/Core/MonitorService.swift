@@ -28,6 +28,11 @@ enum MonitorScript {
     df -Pk / | awk 'NR==2{print "disk_mount="$6; print "disk_total_kb="$2; print "disk_used_kb="$3}'
     echo ===NET===
     awk 'NR>2 && $1!="lo:" {rx+=$2; tx+=$10} END{print "net_rx_bytes="rx; print "net_tx_bytes="tx}' /proc/net/dev
+    echo ===END===
+    """
+
+    /// 重脚本：进程/Docker/systemd/端口，非监控页低频采样降抢占。
+    static let heavyScript = """
     echo ===PS===
     ps -eo pid=,pcpu=,pmem=,comm= --sort=-pcpu 2>/dev/null | head -15 | awk '{printf "%s|%s|%s|%s\\n",$1,$2,$3,$4}'
     echo ===DOCKER===

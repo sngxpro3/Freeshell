@@ -62,13 +62,13 @@ struct TerminalTheme: Identifiable, Equatable {
 
 struct PercentBar: View {
     var percent: Double
-    var color: Color = .green
+    var color: SwiftUI.Color = .green
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.2))
+                RoundedRectangle(cornerRadius: 4).fill(SwiftUI.Color.secondary.opacity(0.2))
                 RoundedRectangle(cornerRadius: 4)
-                    .fill(percent > 90 ? Color.red : (percent > 70 ? Color.orange : color))
+                    .fill(percent > 90 ? SwiftUI.Color.red : (percent > 70 ? SwiftUI.Color.orange : color))
                     .frame(width: geo.size.width * CGFloat(min(max(percent, 0), 100)) / 100)
             }
         }
@@ -94,7 +94,7 @@ struct MetricCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.secondary.opacity(0.08))
+        .background(SwiftUI.Color.secondary.opacity(0.08))
         .cornerRadius(12)
     }
 }
@@ -240,13 +240,15 @@ struct QRScannerView: UIViewControllerRepresentable {
         let preview = AVCaptureVideoPreviewLayer(session: session)
         preview.videoGravity = .resizeAspectFill
         preview.frame = controller.view.bounds
-        preview.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        context.coordinator.previewLayer = preview
         controller.view.layer.addSublayer(preview)
         DispatchQueue.global(qos: .userInitiated).async { session.startRunning() }
         return controller
     }
 
-    func updateUIViewController(_ controller: UIViewController, context: Context) {}
+    func updateUIViewController(_ controller: UIViewController, context: Context) {
+        context.coordinator.previewLayer?.frame = controller.view.bounds
+    }
 
     static func dismantleUIViewController(_ controller: UIViewController,
                                           coordinator: Coordinator) {
@@ -256,6 +258,7 @@ struct QRScannerView: UIViewControllerRepresentable {
     final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
         let onScan: (String) -> Void
         var session: AVCaptureSession?
+        var previewLayer: AVCaptureVideoPreviewLayer?
         private var delivered = false
         init(onScan: @escaping (String) -> Void) { self.onScan = onScan }
 

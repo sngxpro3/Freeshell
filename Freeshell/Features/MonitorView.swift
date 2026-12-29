@@ -213,7 +213,7 @@ struct MonitorView: View {
     }
     private func docker(_ container: DockerContainer, _ action: String) {
         guard let connection else { return }
-        let run = {
+        let run: () -> Void = {
             Task { try? await service.dockerAction(
                 connection: connection, containerID: container.id, action: action) }
         }
@@ -226,7 +226,7 @@ struct MonitorView: View {
     }
     private func serviceAction(_ svc: ServiceInfo, _ action: String) {
         guard let connection else { return }
-        let run = {
+        let run: () -> Void = {
             Task { try? await service.serviceAction(
                 connection: connection, service: svc.name, action: action) }
         }
