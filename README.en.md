@@ -15,7 +15,7 @@ No account · No subscription · No tracking · Unlimited servers · iOS 14+
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**Current version v1.0.6 (7)** · Developer: 公众号少年歌行pro
+**Current version v1.0.7 (8)** · Developer: 公众号少年歌行pro
 
 📣 Telegram channel [@sngxpost](https://t.me/sngxpost) — releases and updates
 
@@ -223,6 +223,10 @@ A FinalShell-style server status panel on your phone:
 - [ ] v1.0.4: SFTP drag & drop (iOS 16+), highlighted editing, remote search; widget/Live Activity buttons (iOS 17+)
 
 ## 📝 Changelog
+
+### v1.0.7 (8) — 2026-12-29
+
+- Fix the terminal shortcut menu (command bar + core keys + symbol row) appearing twice; exactly one copy remains, and the non-focused split pane hides it correctly across keyboard show/hide, session switching and rotation
 
 ### v1.0.6 (7) — 2026-12-29
 

@@ -408,8 +408,10 @@ struct SessionsView: View {
 
     private func splitPane(_ session: TerminalSession) -> some View {
         TerminalScreen(session: session,
-                       showsKeyboardBar: focusedPaneID == nil
-                           || focusedPaneID == session.id)
+                       showsKeyboardBar: TerminalKeyboardBarVisibility
+                           .splitPaneShowsKeyboardBar(
+                               focusedPaneID: focusedPaneID,
+                               paneID: session.id))
             .environmentObject(state).environmentObject(sessions)
             .environmentObject(lm)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

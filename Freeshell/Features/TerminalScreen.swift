@@ -729,8 +729,10 @@ struct TerminalScreen: View {
             if !session.inlineImages.isEmpty {
                 inlineImageStrip
             }
-            keyboardBar
-            if showsKeyboardBar {
+            // 快捷菜单只挂载一份（v1.0.7 修重复两遍）：判定走
+            // TerminalKeyboardBarVisibility，分屏非焦点窗格为 0 份。
+            if TerminalKeyboardBarVisibility.isVisible(
+                showsKeyboardBar: showsKeyboardBar) {
                 keyboardBar
             }
         }

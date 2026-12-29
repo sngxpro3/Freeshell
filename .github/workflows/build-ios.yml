@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Publish Release v1.0.6 with IPA + SHA256"
+        description: "Publish Release v1.0.7 with IPA + SHA256"
         type: boolean
         default: false
   push:
@@ -111,16 +111,16 @@ jobs:
             dist/Freeshell.ipa.sha256
           if-no-files-found: error
 
-      - name: Publish Release v1.0.6
+      - name: Publish Release v1.0.7
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && matrix.runner == 'macos-26' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0.6 >/dev/null 2>&1; then
-            echo "Release v1.0.6 exists, uploading assets with --clobber"
-            gh release upload v1.0.6 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 --clobber
+          if gh release view v1.0.7 >/dev/null 2>&1; then
+            echo "Release v1.0.7 exists, uploading assets with --clobber"
+            gh release upload v1.0.7 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 --clobber
           else
-            gh release create v1.0.6 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 \
-              --title "Freeshell v1.0.6" \
-              --notes "v1.0.6：一键条箭头误触根治、iPad/外接屏多窗口与快捷键、粘贴保护与 bracketed paste、OSC 52 剪贴板同步、会话恢复、片段包分享导入、终端内联图片预览、繁體中文。未签名 IPA，需自行签名。最低 iOS 14.0。v1.0.6: command-bar mis-tap fix, iPad/external display, paste guard, OSC 52, session restore, snippet packs, inline images, Traditional Chinese. Unsigned IPA. Minimum iOS 14.0."
+            gh release create v1.0.7 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 \
+              --title "Freeshell v1.0.7" \
+              --notes "v1.0.7：修复终端快捷菜单（命令一键条+核心键行+符号行）重复出现两遍，只保留一份；分屏非焦点窗格正确隐藏。未签名 IPA，需自行签名。最低 iOS 14.0。v1.0.7: fix duplicated terminal shortcut menu, keep exactly one copy; split non-focused pane hides it correctly. Unsigned IPA. Minimum iOS 14.0."
           fi

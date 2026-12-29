@@ -15,7 +15,7 @@
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**当前版本 v1.0.6 (7)** · 开发者：公众号少年歌行pro
+**当前版本 v1.0.7 (8)** · 开发者：公众号少年歌行pro
 
 📣 Telegram 频道 [@sngxpost](https://t.me/sngxpost) — 新版本与更新通知
 
@@ -223,6 +223,10 @@ FinalShell 式的服务器状态面板，搬到手机上：
 - [ ] v1.0.4：SFTP 拖放（iOS 16+）、高亮编辑、远程搜索点开定位；小组件/Live Activity 按钮（iOS 17+）
 
 ## 📝 更新日志
+
+### v1.0.7 (8) — 2026-12-29
+
+- 修复终端快捷菜单（命令一键条+核心键行+符号行）重复出现两遍，只保留一份；分屏非焦点窗格正确隐藏，键盘弹出/收起、切会话、旋转不重复不残留
 
 ### v1.0.6 (7) — 2026-12-29
 
