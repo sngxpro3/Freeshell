@@ -154,6 +154,7 @@ final class TerminalScannerClipboardImageTests: XCTestCase {
 
     func testOSC52QueryAcrossChunksWithST() {
         let scanner = TerminalOutputScanner()
+        scanner.options.clipboardReadEnabled = true
         var events: [TerminalOutputScanner.Event] = []
         events += scanner.scan(ArraySlice(Array("\u{1B}]52;c;".utf8)))
         events += scanner.scan(ArraySlice(Array("?\u{1B}\\".utf8)))
