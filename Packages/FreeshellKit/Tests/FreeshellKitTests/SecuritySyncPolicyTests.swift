@@ -48,9 +48,10 @@ final class SecuritySyncPolicyTests: XCTestCase {
 
     func testSanitizedHostStripsExecutable() {
         var host = HostProfile(name: "a", hostname: "h.example.com", port: 99999,
-                               username: "root", authKind: "bogus",
+                               username: "root", identityID: UUID(),
+                               authKind: "bogus", keyID: UUID(),
                                startupCommand: "rm -rf /", tmuxSession: "x",
-                               jumpHostID: UUID(), identityID: UUID(), keyID: UUID())
+                               jumpHostID: UUID())
         host.proxy = ProxyConfig(kind: "bogus", host: "p.example.com",
                                  port: 0, username: "secret-user")
         host.forwards = [ForwardRule(kind: "bogus", bindPort: 8080,
