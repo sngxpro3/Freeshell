@@ -720,3 +720,4 @@
 "sftp.hidden.show" = "显示隐藏文件";
 "sftp.hidden.hide" = "隐藏隐藏文件";
 "sftp.open" = "打开";
+"sftp.entry" = "文件";

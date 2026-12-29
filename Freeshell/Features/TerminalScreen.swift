@@ -737,7 +737,19 @@ struct TerminalScreen: View {
             }
         }
         .navigationBarTitle(session.title, displayMode: .inline)
-        .navigationBarItems(trailing: HStack(spacing: 16) {
+        .navigationBarItems(trailing: HStack(spacing: 12) {
+            // SFTP 主入口外置右上方（v1.0.7）：图标+文字胶囊，
+            // 不只藏在大菜单里；点按直达当前会话 SFTP（OSC 7 目录）。
+            Button(action: openSFTP) {
+                HStack(spacing: 4) {
+                    Image(systemName: "folder.fill")
+                    Text(lm.t("sftp.entry")).font(.caption.bold())
+                }
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .background(Color.accentColor.opacity(0.16))
+                .cornerRadius(999)
+            }
+            .accessibilityLabel(lm.t("sftp.entry"))
             Button(action: { showSnippets = true }) {
                 Image(systemName: "list.bullet.rectangle")
             }

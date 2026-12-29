@@ -228,6 +228,7 @@ A FinalShell-style server status panel on your phone:
 
 - Fix the terminal shortcut menu (command bar + core keys + symbol row) appearing twice; exactly one copy remains, and the non-focused split pane hides it correctly across keyboard show/hide, session switching and rotation
 - SFTP tree view: lazy expand/collapse from root, breadcrumb navigation, capped expand-all, switchable with list view
+- Prominent SFTP Files entry at the top-right of the terminal, one tap to the current session files
 
 ### v1.0.6 (7) — 2026-12-29
 

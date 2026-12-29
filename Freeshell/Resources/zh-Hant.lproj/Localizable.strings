@@ -719,3 +719,4 @@
 "sftp.hidden.show" = "顯示隱藏檔案";
 "sftp.hidden.hide" = "隱藏隱藏檔案";
 "sftp.open" = "開啟";
+"sftp.entry" = "檔案";

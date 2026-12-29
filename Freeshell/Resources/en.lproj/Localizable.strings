@@ -720,3 +720,4 @@
 "sftp.hidden.show" = "Show hidden files";
 "sftp.hidden.hide" = "Hide hidden files";
 "sftp.open" = "Open";
+"sftp.entry" = "Files";
