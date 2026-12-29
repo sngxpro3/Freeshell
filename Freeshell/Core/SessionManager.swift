@@ -102,7 +102,8 @@ final class TerminalSession: ObservableObject, Identifiable {
     }
 
     @MainActor
-    func connect(state appState: AppState, passwordOverride: String? = nil) async throws {
+    func connect(state appState: AppState, passwordOverride: String? = nil,
+                 isReconnect: Bool = false) async throws {
         guard state != .connecting else { return }
         userClosed = false
         lastAppState = appState
@@ -111,8 +112,10 @@ final class TerminalSession: ObservableObject, Identifiable {
         lastError = nil
         if let passwordOverride { lastPasswordOverride = passwordOverride }
         do {
-            let conn = try await SSHConnector.connect(host: host, state: appState,
-                                                      passwordOverride: passwordOverride ?? lastPasswordOverride)
+            let conn = try await SSHConnector.connect(
+                host: host, state: appState,
+                passwordOverride: passwordOverride ?? lastPasswordOverride,
+                skipBiometricGate: isReconnect)
             connection = conn
             pendingHostKey = nil
             if let password = lastPasswordOverride, host.authKind == "password", host.identityID == nil {
@@ -120,6 +123,7 @@ final class TerminalSession: ObservableObject, Identifiable {
             }
             lastPasswordOverride = nil
             appState.markConnected(host.id)
+            appState.touchKnownHost(hostname: host.hostname, port: host.port)
             state = .connected
             beginBannerCapture(enabled: appState.settings.collapseLoginBanner)
             startPTY(appState: appState)
@@ -500,7 +504,7 @@ final class TerminalSession: ObservableObject, Identifiable {
                 await MainActor.run { self.reconnectCountdown = nil }
                 if Task.isCancelled || self.userClosed { return }
                 do {
-                    try await self.connect(state: appState)
+                    try await self.connect(state: appState, isReconnect: true)
                     return
                 } catch {
                     // 指纹未确认/已变更：停自动重连，等用户在会话层确认，避免无限循环。
@@ -561,7 +565,7 @@ final class TerminalSession: ObservableObject, Identifiable {
             guard appState.settings.autoReconnect, pendingHostKey == nil else { return }
             reconnectTask?.cancel()
             reconnectCountdown = nil
-            Task { try? await self.connect(state: appState) }
+            Task { try? await self.connect(state: appState, isReconnect: true) }
         default:
             break
         }

@@ -2,11 +2,15 @@ import SwiftUI
 import FreeshellKit
 
 struct MonitorView: View {
+    @EnvironmentObject var state: AppState
     @EnvironmentObject var lm: LanguageManager
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @ObservedObject var service: MonitorService
     var connection: SSHConnection?
     @State private var pendingDanger: DangerAction?
+    @State private var shareURL: URL?
+    @State private var editingCard: CustomMonitorCard?
+    @State private var showCardEditor = false
 
     struct DangerAction: Identifiable {
         let id = UUID()
@@ -70,6 +74,9 @@ struct MonitorView: View {
                                      color: .orange)
                         }
                     }
+
+                    customCardsSection
+                    exportSection
 
                     if !snap.cpuPerCore.isEmpty {
                         section(title: lm.t("monitor.cpu.cores"), icon: "cpu", tint: .green) {
@@ -184,11 +191,114 @@ struct MonitorView: View {
             }
         }
         .background(FSDesign.pageBackground.edgesIgnoringSafeArea(.all))
+        .sheet(item: $shareURL) { url in ShareSheet(items: [url]) }
+        .sheet(isPresented: $showCardEditor) {
+            CustomMonitorCardEditor(card: editingCard) { saved in
+                if let index = state.settings.customMonitorCards
+                    .firstIndex(where: { $0.id == saved.id }) {
+                    state.settings.customMonitorCards[index] = saved
+                } else {
+                    state.settings.customMonitorCards.append(saved)
+                }
+                state.save()
+                showCardEditor = false
+            }
+            .environmentObject(lm)
+        }
         .alert(item: $pendingDanger) { danger in
             Alert(title: Text(lm.t("common.danger.confirm.title")),
                   message: Text(danger.title),
                   primaryButton: .destructive(Text(lm.t("common.confirm"))) { danger.run() },
                   secondaryButton: .cancel(Text(lm.t("common.cancel"))))
+        }
+    }
+
+
+    /// 自定义监控命令卡片：结果由 MonitorService 周期采样填充。
+    private var customCardsSection: some View {
+        section(title: lm.t("monitor.custom.title"), icon: "terminal", tint: .indigo) {
+            if state.settings.customMonitorCards.isEmpty {
+                Text(lm.t("monitor.custom.empty"))
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            ForEach(state.settings.customMonitorCards) { card in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(card.title.isEmpty ? card.command : card.title)
+                            .font(.subheadline.weight(.medium)).lineLimit(1)
+                        Spacer()
+                        if let updated = service.customUpdatedAt[card.id] {
+                            Text(timeText(updated))
+                                .font(.caption2).foregroundColor(.secondary)
+                        }
+                        Menu {
+                            Button(lm.t("common.edit")) {
+                                editingCard = card
+                                showCardEditor = true
+                            }
+                            Button(lm.t("common.delete")) {
+                                state.settings.customMonitorCards
+                                    .removeAll { $0.id == card.id }
+                                state.save()
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                    }
+                    Text(card.command)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(.secondary).lineLimit(1)
+                    Text(service.customResults[card.id]
+                         ?? lm.t("monitor.custom.waiting"))
+                        .font(.system(.caption, design: .monospaced))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 2)
+            }
+            Button(action: {
+                editingCard = nil
+                showCardEditor = true
+            }) {
+                Label(lm.t("monitor.custom.add"), systemImage: "plus")
+                    .font(.caption.bold())
+            }
+        }
+    }
+
+    /// 历史数据导出 CSV / JSON 分享。
+    private var exportSection: some View {
+        section(title: lm.t("monitor.export.title"), icon: "square.and.arrow.up",
+                tint: .teal) {
+            HStack(spacing: 16) {
+                Button(lm.t("monitor.export.csv")) { exportHistory(json: false) }
+                Button(lm.t("monitor.export.json")) { exportHistory(json: true) }
+                Spacer()
+                Text(lm.tf("monitor.export.count", service.history.count))
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            .font(.caption.bold())
+            .disabled(service.history.isEmpty)
+        }
+    }
+
+    private func exportHistory(json: Bool) {
+        do {
+            let data: Data
+            let name: String
+            if json {
+                data = try MonitorHistoryExport.json(service.history)
+                name = "freeshell-monitor-history.json"
+            } else {
+                data = Data(MonitorHistoryExport.csv(service.history).utf8)
+                name = "freeshell-monitor-history.csv"
+            }
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent(name)
+            try data.write(to: url)
+            shareURL = url
+        } catch {
+            // 导出失败静默（临时目录写入极少失败），不打扰监控页。
         }
     }
 
@@ -297,5 +407,80 @@ struct Sparkline: View {
             }
             .stroke(color, lineWidth: 1.5)
         }
+    }
+}
+
+/// 自定义监控卡片编辑：标题/命令/间隔；危险命令保存前二次确认。
+struct CustomMonitorCardEditor: View {
+    @EnvironmentObject var lm: LanguageManager
+    @Environment(\.presentationMode) private var presentationMode
+    var card: CustomMonitorCard?
+    var onSave: (CustomMonitorCard) -> Void
+    @State private var title = ""
+    @State private var command = ""
+    @State private var intervalSeconds: Double = 30
+    @State private var showDangerConfirm = false
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    TextField(lm.t("monitor.custom.name"), text: $title)
+                    TextField(lm.t("monitor.custom.command"), text: $command)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                        .font(.system(.body, design: .monospaced))
+                    Stepper(value: $intervalSeconds, in: 10...600, step: 10) {
+                        Text(lm.tf("monitor.custom.interval", Int(intervalSeconds)))
+                    }
+                }
+                Section(footer: Text(lm.t("monitor.custom.note"))) {
+                    if DangerousCommand.isDangerous(command) {
+                        Label(lm.t("monitor.custom.danger"),
+                              systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundColor(.orange)
+                    }
+                }
+            }
+            .navigationBarTitle(lm.t(card == nil
+                ? "monitor.custom.add" : "monitor.custom.edit"), displayMode: .inline)
+            .navigationBarItems(
+                leading: Button(lm.t("common.cancel")) {
+                    presentationMode.wrappedValue.dismiss()
+                },
+                trailing: Button(lm.t("common.save")) { save() }
+                    .disabled(command.trimmingCharacters(in: .whitespaces).isEmpty))
+            .onAppear {
+                if let card {
+                    title = card.title
+                    command = card.command
+                    intervalSeconds = card.intervalSeconds
+                }
+            }
+            .alert(isPresented: $showDangerConfirm) {
+                Alert(title: Text(lm.t("common.danger.confirm.title")),
+                      message: Text(lm.t("monitor.custom.danger.confirm")),
+                      primaryButton: .destructive(Text(lm.t("common.confirm"))) {
+                          commit()
+                      },
+                      secondaryButton: .cancel(Text(lm.t("common.cancel"))))
+            }
+        }
+    }
+
+    private func save() {
+        if DangerousCommand.isDangerous(command) {
+            showDangerConfirm = true
+        } else {
+            commit()
+        }
+    }
+
+    private func commit() {
+        var saved = card ?? CustomMonitorCard()
+        saved.title = title.trimmingCharacters(in: .whitespaces)
+        saved.command = command.trimmingCharacters(in: .whitespaces)
+        saved.intervalSeconds = intervalSeconds
+        onSave(saved)
     }
 }

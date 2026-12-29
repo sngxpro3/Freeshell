@@ -30,6 +30,7 @@ struct HostEditView: View {
     @State private var proxyUsername = ""
     @State private var proxyPassword = ""
     @State private var monitorEnabled = true
+    @State private var requireBiometrics = false
     @State private var forwards: [ForwardRule] = []
 
     var body: some View {
@@ -44,6 +45,11 @@ struct HostEditView: View {
                     field(lm.t("host.tags"), text: $tags)
                     Toggle(lm.t("hosts.favorite"), isOn: $isFavorite)
                     Toggle(lm.t("host.monitor"), isOn: $monitorEnabled)
+                    Toggle(lm.t("host.biometrics"), isOn: $requireBiometrics)
+                    if requireBiometrics {
+                        Text(lm.t("host.biometrics.note"))
+                            .font(.caption).foregroundColor(.secondary)
+                    }
                 }
                 Section(header: Text(lm.t("host.auth"))) {
                     Picker(lm.t("host.auth.kind"), selection: $authKind) {
@@ -193,6 +199,7 @@ struct HostEditView: View {
         themeID = host.themeID
         jumpHostID = host.jumpHostID
         monitorEnabled = host.monitorEnabled
+        requireBiometrics = host.requireBiometrics
         forwards = host.forwards
         if let proxy = host.proxy {
             useProxy = true
@@ -229,6 +236,7 @@ struct HostEditView: View {
         profile.themeID = themeID
         profile.jumpHostID = jumpHostID
         profile.monitorEnabled = monitorEnabled
+        profile.requireBiometrics = requireBiometrics
         profile.forwards = forwards
         profile.proxy = useProxy && !proxyHost.isEmpty
             ? ProxyConfig(kind: proxyKind, host: proxyHost,

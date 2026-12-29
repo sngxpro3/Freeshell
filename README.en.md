@@ -15,7 +15,7 @@ No account · No subscription · No tracking · Unlimited servers · iOS 14+
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**Current version v1.0.4 (5)** · Developer: 公众号少年歌行pro
+**Current version v1.0.5 (6)** · Developer: 公众号少年歌行pro
 
 📣 Telegram channel [@sngxpost](https://t.me/sngxpost) — releases and updates
 
@@ -223,6 +223,15 @@ A FinalShell-style server status panel on your phone:
 - [ ] v1.0.4: SFTP drag & drop (iOS 16+), highlighted editing, remote search; widget/Live Activity buttons (iOS 17+)
 
 ## 📝 Changelog
+
+### v1.0.5 (6) — 2026-12-29
+
+- Fixed the command bar not scrolling horizontally (right-side snippets cut off); symbol row regression-checked
+- Known hosts management: fingerprint list (host/port/algorithm/first & last confirmed), delete/clear with confirmation, JSON & OpenSSH known_hosts import/export, conflict old-vs-new comparison; changed-fingerprint prompts show previous and new fingerprints
+- Per-host biometrics: Face ID/Touch ID before connecting across list/detail/deep link/widget/shortcut paths, PIN or device-passcode fallback, no re-verify on auto-reconnect
+- Monitor alerts: CPU/memory/disk breaches merged into one summary notification with cooldown; history CSV/JSON export; custom monitor command cards (periodic sampling, dangerous-command confirmation, power-saving stretch)
+- Fork-SSH evaluation (2FA / remote forwarding / agent forwarding / RSA·ECDSA auth) in `docs/fork-ssh-evaluation.md`; evaluation only, not implemented
+
 
 ### v1.0.4 (5) — 2026-12-29
 

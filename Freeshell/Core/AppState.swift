@@ -42,6 +42,11 @@ struct AppSettings: Codable, Equatable {
     var monitorAlertsEnabled: Bool = true
     var monitorCPUAlertPercent: Double = 90
     var monitorDiskAlertPercent: Double = 90
+    var monitorMemoryAlertPercent: Double = 90
+    /// 监控告警汇总通知冷却（分钟），同主机冷却期内只发一条汇总。
+    var monitorAlertCooldownMinutes: Double = 10
+    /// 自定义监控命令卡片。
+    var customMonitorCards: [CustomMonitorCard] = []
     /// 省电模式：降低监控采样、关闭保活加密流量、减少动画。
     var powerSavingEnabled: Bool = false
     /// 主机列表最近连接置顶。
@@ -84,6 +89,9 @@ struct AppSettings: Codable, Equatable {
         monitorAlertsEnabled = try c.decodeIfPresent(Bool.self, forKey: .monitorAlertsEnabled) ?? true
         monitorCPUAlertPercent = try c.decodeIfPresent(Double.self, forKey: .monitorCPUAlertPercent) ?? 90
         monitorDiskAlertPercent = try c.decodeIfPresent(Double.self, forKey: .monitorDiskAlertPercent) ?? 90
+        monitorMemoryAlertPercent = try c.decodeIfPresent(Double.self, forKey: .monitorMemoryAlertPercent) ?? 90
+        monitorAlertCooldownMinutes = try c.decodeIfPresent(Double.self, forKey: .monitorAlertCooldownMinutes) ?? 10
+        customMonitorCards = try c.decodeIfPresent([CustomMonitorCard].self, forKey: .customMonitorCards) ?? []
         powerSavingEnabled = try c.decodeIfPresent(Bool.self, forKey: .powerSavingEnabled) ?? false
         hostsRecentFirst = try c.decodeIfPresent(Bool.self, forKey: .hostsRecentFirst) ?? true
         autoCheckUpdatesEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdatesEnabled) ?? false
@@ -275,13 +283,23 @@ final class AppState: ObservableObject {
         Array(Set(hosts.map { $0.group.isEmpty ? "__default__" : $0.group })).sorted()
     }
     func knownHost(hostname: String, port: Int) -> KnownHost? {
-        knownHosts.first { $0.hostKey == "\(hostname):\(port)" }
+        knownHosts.first { $0.hostKey == KnownHost.makeHostKey(hostname: hostname, port: port) }
     }
     func trustHost(hostname: String, port: Int, fingerprint: String, publicKeyData: Data) {
-        let key = "\(hostname):\(port)"
+        let key = KnownHost.makeHostKey(hostname: hostname, port: port)
+        // 指纹变更后重新信任：保留首次信任时间，更新指纹与最近确认时间。
+        let firstSeen = knownHosts.first { $0.hostKey == key }?.firstSeen ?? Date()
         knownHosts.removeAll { $0.hostKey == key }
         knownHosts.append(KnownHost(hostKey: key, fingerprint: fingerprint,
-                                    publicKeyData: publicKeyData, firstSeen: Date()))
+                                    publicKeyData: publicKeyData, firstSeen: firstSeen,
+                                    lastSeen: Date()))
+        save()
+    }
+    /// 成功连接后刷新已知主机的最近确认时间（不改指纹）。
+    func touchKnownHost(hostname: String, port: Int) {
+        let key = KnownHost.makeHostKey(hostname: hostname, port: port)
+        guard let idx = knownHosts.firstIndex(where: { $0.hostKey == key }) else { return }
+        knownHosts[idx].lastSeen = Date()
         save()
     }
     func markConnected(_ hostID: UUID) {

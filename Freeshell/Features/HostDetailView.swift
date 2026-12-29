@@ -86,8 +86,11 @@ struct HostDetailView: View {
             Text("\(host.username.isEmpty ? "root" : host.username)@\(host.hostname):\(host.port)")
                 .foregroundColor(.secondary)
             if let pending = session?.pendingHostKey {
-                Text(lm.tf(pending.changed ? "hostkey.changed.message" : "hostkey.unknown.message",
-                           pending.hostname, pending.fingerprint))
+                Text(pending.changed
+                           ? lm.tf("hostkey.changed.compare", pending.hostname,
+                                   pending.expectedFingerprint ?? "-", pending.fingerprint)
+                           : lm.tf("hostkey.unknown.message",
+                                   pending.hostname, pending.fingerprint))
                     .font(.system(.caption, design: .monospaced))
                     .foregroundColor(pending.changed ? .red : .orange)
                     .multilineTextAlignment(.center)

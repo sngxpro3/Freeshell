@@ -15,7 +15,7 @@
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**当前版本 v1.0.4 (5)** · 开发者：公众号少年歌行pro
+**当前版本 v1.0.5 (6)** · 开发者：公众号少年歌行pro
 
 📣 Telegram 频道 [@sngxpost](https://t.me/sngxpost) — 新版本与更新通知
 
@@ -223,6 +223,15 @@ FinalShell 式的服务器状态面板，搬到手机上：
 - [ ] v1.0.4：SFTP 拖放（iOS 16+）、高亮编辑、远程搜索点开定位；小组件/Live Activity 按钮（iOS 17+）
 
 ## 📝 更新日志
+
+### v1.0.5 (6) — 2026-12-29
+
+- 修复命令一键条无法左右滑动、右侧片段截断（改 UIKit 横向滚动条，符号行一并回归）
+- 已知主机管理：指纹列表（主机/端口/算法/首次与最近确认）、删除/清空确认、JSON 与 OpenSSH known_hosts 导入导出、冲突新旧对比；指纹变更提示含原/新指纹
+- 每主机生物识别：连接前 Face ID/Touch ID，覆盖列表/详情/深链/小组件/快捷指令等路径，失败回退 App PIN 或设备密码，自动重连不重复验证
+- 监控告警升级：CPU/内存/磁盘突破合并一条汇总通知 + 冷却防刷屏；历史 CSV/JSON 导出；自定义监控命令卡片（周期采样、危险命令确认、省电降频）
+- Fork SSH 库立项评估（2FA/远程转发/Agent 转发/RSA·ECDSA 认证）见 `docs/fork-ssh-evaluation.md`，本版只评估不实施
+
 
 ### v1.0.4 (5) — 2026-12-29
 

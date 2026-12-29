@@ -133,6 +133,8 @@ public struct HostProfile: Identifiable, Codable, Equatable {
     public var proxy: ProxyConfig?
     public var forwards: [ForwardRule]
     public var monitorEnabled: Bool
+    /// 连接前要求 Face ID/Touch ID（失败回退 PIN/设备密码），默认关。
+    public var requireBiometrics: Bool
     /// 按主机记住的终端字号，0 表示用全局默认。
     public var fontSize: Double
     public var sortIndex: Int
@@ -159,6 +161,7 @@ public struct HostProfile: Identifiable, Codable, Equatable {
                 proxy: ProxyConfig? = nil,
                 forwards: [ForwardRule] = [],
                 monitorEnabled: Bool = true,
+                requireBiometrics: Bool = false,
                 fontSize: Double = 0,
                 sortIndex: Int = 0,
                 createdAt: Date = Date(),
@@ -183,6 +186,7 @@ public struct HostProfile: Identifiable, Codable, Equatable {
         self.proxy = proxy
         self.forwards = forwards
         self.monitorEnabled = monitorEnabled
+        self.requireBiometrics = requireBiometrics
         self.fontSize = fontSize
         self.sortIndex = sortIndex
         self.createdAt = createdAt
@@ -192,7 +196,7 @@ public struct HostProfile: Identifiable, Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case id, name, hostname, port, username, group, tags, isFavorite, lastConnectedAt
         case identityID, authKind, keyID, startupCommand, defaultDirectory, tmuxSession
-        case themeID, jumpHostID, proxy, forwards, monitorEnabled, fontSize, sortIndex, createdAt, updatedAt
+        case themeID, jumpHostID, proxy, forwards, monitorEnabled, requireBiometrics, fontSize, sortIndex, createdAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -217,6 +221,7 @@ public struct HostProfile: Identifiable, Codable, Equatable {
         proxy = try c.decodeIfPresent(ProxyConfig.self, forKey: .proxy)
         forwards = try c.value(.forwards, default: [ForwardRule]())
         monitorEnabled = try c.value(.monitorEnabled, default: true)
+        requireBiometrics = try c.value(.requireBiometrics, default: false)
         fontSize = try c.value(.fontSize, default: 0)
         sortIndex = try c.value(.sortIndex, default: 0)
         createdAt = try c.value(.createdAt, default: Date())
@@ -337,14 +342,42 @@ public struct KnownHost: Identifiable, Codable, Equatable {
     public var fingerprint: String
     public var publicKeyData: Data
     public var firstSeen: Date
+    /// 主机密钥算法（如 ssh-ed25519），由公钥行解析；旧数据为空。
+    public var algorithm: String
+    /// 最近一次成功连接确认时间；旧数据为 nil。
+    public var lastSeen: Date?
 
     public var id: String { hostKey }
 
-    public init(hostKey: String, fingerprint: String = "", publicKeyData: Data = Data(), firstSeen: Date = Date()) {
+    public init(hostKey: String, fingerprint: String = "", publicKeyData: Data = Data(),
+                firstSeen: Date = Date(), algorithm: String = "", lastSeen: Date? = nil) {
         self.hostKey = hostKey
         self.fingerprint = fingerprint
         self.publicKeyData = publicKeyData
         self.firstSeen = firstSeen
+        self.algorithm = algorithm.isEmpty
+            ? KnownHost.algorithm(fromPublicKeyData: publicKeyData) : algorithm
+        self.lastSeen = lastSeen
+    }
+
+    /// hostKey 拆主机名（最后一个冒号前，兼容 IPv6 字面量）。
+    public var hostname: String {
+        guard let idx = hostKey.lastIndex(of: ":") else { return hostKey }
+        return String(hostKey[..<idx])
+    }
+    /// hostKey 拆端口。
+    public var port: Int {
+        guard let idx = hostKey.lastIndex(of: ":") else { return 22 }
+        return Int(hostKey[hostKey.index(after: idx)...]) ?? 22
+    }
+    /// 从 OpenSSH 公钥行（"ssh-ed25519 AAAA... comment"）取算法名。
+    public static func algorithm(fromPublicKeyData data: Data) -> String {
+        let text = String(decoding: data, as: UTF8.self)
+        let first = text.split(separator: " ").first.map(String.init) ?? ""
+        let known = ["ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256",
+                     "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+                     "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com"]
+        return known.contains(first) ? first : ""
     }
 
     /// 由主机名与端口拼 hostKey。
@@ -352,7 +385,7 @@ public struct KnownHost: Identifiable, Codable, Equatable {
         "\(hostname.lowercased()):\(port)"
     }
 
-    private enum CodingKeys: String, CodingKey { case hostKey, fingerprint, publicKeyData, firstSeen }
+    private enum CodingKeys: String, CodingKey { case hostKey, fingerprint, publicKeyData, firstSeen, algorithm, lastSeen }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -360,6 +393,33 @@ public struct KnownHost: Identifiable, Codable, Equatable {
         fingerprint = try c.value(.fingerprint, default: "")
         publicKeyData = try c.value(.publicKeyData, default: Data())
         firstSeen = try c.value(.firstSeen, default: Date())
+        algorithm = try c.value(.algorithm, default: "")
+        if algorithm.isEmpty {
+            algorithm = KnownHost.algorithm(fromPublicKeyData: publicKeyData)
+        }
+        lastSeen = try c.decodeIfPresent(Date.self, forKey: .lastSeen)
+    }
+}
+
+/// 自定义监控命令卡片：用户配置命令，监控页周期采样展示结果。
+public struct CustomMonitorCard: Identifiable, Codable, Equatable {
+    public var id: UUID
+    public var title: String
+    public var command: String
+    /// 采样间隔秒（下限由 UI/服务钳制，省电模式自动拉长）。
+    public var intervalSeconds: Double
+    public init(id: UUID = UUID(), title: String = "", command: String = "",
+                intervalSeconds: Double = 30) {
+        self.id = id; self.title = title; self.command = command
+        self.intervalSeconds = intervalSeconds
+    }
+    private enum CodingKeys: String, CodingKey { case id, title, command, intervalSeconds }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.value(.id, default: UUID())
+        title = try c.value(.title, default: "")
+        command = try c.value(.command, default: "")
+        intervalSeconds = try c.value(.intervalSeconds, default: 30)
     }
 }
 

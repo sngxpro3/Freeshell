@@ -51,13 +51,17 @@ final class MonitorService: ObservableObject {
     @Published var history: [MonitorSnapshot] = []
     @Published var errorText: String?
     @Published var isSampling = false
+    /// 自定义监控卡片结果：cardID -> 输出文本（截断保存）。
+    @Published var customResults: [UUID: String] = [:]
+    @Published var customUpdatedAt: [UUID: Date] = [:]
     /// 全量模式（监控页可见时）：重脚本每轮跑；否则每 5 轮跑一次降抢占。
     var fullMode = false
     private var task: Task<Void, Never>?
     private var previous: MonitorSnapshot?
     private var round = 0
     private var lastWidgetReload: Date?
-    private var lastAlertAt: [String: Date] = [:]
+    private var lastAlertAt: Date?
+    private var lastCustomSample: [UUID: Date] = [:]
 
     @MainActor
     func start(connection: SSHConnection, host: HostProfile, state: AppState) {
@@ -114,6 +118,11 @@ final class MonitorService: ObservableObject {
                 } catch {
                     await MainActor.run { self.errorText = error.localizedDescription }
                 }
+                // 自定义卡片：仅监控页全量模式采样，不与交互输入抢占；
+                // 按卡片间隔到期才跑，省电模式拉长 3 倍。
+                if self.fullMode {
+                    await self.sampleCustomCards(connection: connection, state: state)
+                }
                 var interval = max(state.settings.monitorIntervalSeconds, 1)
                 if state.settings.powerSavingEnabled
                     || ProcessInfo.processInfo.isLowPowerModeEnabled {
@@ -127,27 +136,64 @@ final class MonitorService: ObservableObject {
         }
     }
 
-    /// CPU / 磁盘阈值告警：同类告警 10 分钟冷却，避免刷屏。
+    /// CPU / 内存 / 磁盘阈值告警汇总：同主机全部突破合并成一条通知，
+    /// 冷却期内不重复发，防刷屏（identifier 相同也会替换旧通知）。
     @MainActor
     private func checkAlerts(snap: MonitorSnapshot, host: HostProfile, state: AppState) {
         guard state.settings.monitorAlertsEnabled else { return }
+        let breaches = MonitorAlertAggregator.breaches(
+            snapshot: snap,
+            cpuThreshold: state.settings.monitorCPUAlertPercent,
+            memoryThreshold: state.settings.monitorMemoryAlertPercent,
+            diskThreshold: state.settings.monitorDiskAlertPercent,
+            memoryLabel: L10n.t("monitor.memory"),
+            diskLabel: L10n.t("monitor.disk"))
+        guard !breaches.isEmpty else { return }
+        let cooldown = max(state.settings.monitorAlertCooldownMinutes, 1) * 60
+        guard MonitorAlertAggregator.shouldNotify(
+            lastNotifiedAt: lastAlertAt, now: Date(), cooldownSeconds: cooldown)
+        else { return }
+        lastAlertAt = Date()
         let hostName = host.name.isEmpty ? host.hostname : host.name
-        func alert(kind: String, value: Double, threshold: Double) {
-            guard value >= threshold else { return }
-            if let last = lastAlertAt[kind], Date().timeIntervalSince(last) < 600 { return }
-            lastAlertAt[kind] = Date()
-            Notify.post(
-                title: L10n.tf("monitor.alert.title", hostName),
-                body: L10n.tf("monitor.alert.body", kind,
-                              Int(value.rounded()), Int(threshold.rounded())),
-                identifier: "freeshell-monitor-\(host.id.uuidString)-\(kind)")
+        let body = breaches.map {
+            L10n.tf("monitor.alert.body", $0.kind,
+                    Int($0.value.rounded()), Int($0.threshold.rounded()))
+        }.joined(separator: "\n")
+        Notify.post(
+            title: L10n.tf("monitor.alert.title", hostName),
+            body: body,
+            identifier: "freeshell-monitor-\(host.id.uuidString)")
+    }
+
+    /// 自定义监控命令采样：到期卡片逐个 exec，结果截断展示；
+    /// 失败显示错误文本，不影响主监控。后台已在主循环暂停。
+    private func sampleCustomCards(connection: SSHConnection, state: AppState) async {
+        let powerSaving = state.settings.powerSavingEnabled
+            || ProcessInfo.processInfo.isLowPowerModeEnabled
+        for card in state.settings.customMonitorCards
+        where !card.command.trimmingCharacters(in: .whitespaces).isEmpty {
+            var interval = max(card.intervalSeconds, 10)
+            if powerSaving { interval *= 3 }
+            if let last = lastCustomSample[card.id],
+               Date().timeIntervalSince(last) < interval {
+                continue
+            }
+            lastCustomSample[card.id] = Date()
+            do {
+                let output = try await connection.exec(
+                    card.command, maxResponseSize: 64 * 1024)
+                let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                await MainActor.run {
+                    self.customResults[card.id] = String(trimmed.prefix(2000))
+                    self.customUpdatedAt[card.id] = Date()
+                }
+            } catch {
+                await MainActor.run {
+                    self.customResults[card.id] = error.localizedDescription
+                    self.customUpdatedAt[card.id] = Date()
+                }
+            }
         }
-        alert(kind: "CPU", value: snap.cpuTotalPercent,
-              threshold: state.settings.monitorCPUAlertPercent)
-        let diskPercent = snap.diskTotal > 0
-            ? Double(snap.diskUsed) / Double(snap.diskTotal) * 100 : 0
-        alert(kind: L10n.t("monitor.disk"), value: diskPercent,
-              threshold: state.settings.monitorDiskAlertPercent)
     }
 
     func stop() {

@@ -222,11 +222,25 @@ struct SettingsView: View {
                                        Int(state.settings.monitorCPUAlertPercent)))
                         }
                         Stepper(value: Binding(
+                            get: { state.settings.monitorMemoryAlertPercent },
+                            set: { state.settings.monitorMemoryAlertPercent = $0; state.save() }),
+                                in: 50...100, step: 5) {
+                            Text(lm.tf("settings.monitor.alert.memory",
+                                       Int(state.settings.monitorMemoryAlertPercent)))
+                        }
+                        Stepper(value: Binding(
                             get: { state.settings.monitorDiskAlertPercent },
                             set: { state.settings.monitorDiskAlertPercent = $0; state.save() }),
                                 in: 50...100, step: 5) {
                             Text(lm.tf("settings.monitor.alert.disk",
                                        Int(state.settings.monitorDiskAlertPercent)))
+                        }
+                        Stepper(value: Binding(
+                            get: { state.settings.monitorAlertCooldownMinutes },
+                            set: { state.settings.monitorAlertCooldownMinutes = $0; state.save() }),
+                                in: 1...120, step: 5) {
+                            Text(lm.tf("settings.monitor.alert.cooldown",
+                                       Int(state.settings.monitorAlertCooldownMinutes)))
                         }
                     }
                     Toggle(lm.t("settings.disconnect.notify"), isOn: Binding(
@@ -705,21 +719,193 @@ struct SettingsView: View {
 struct KnownHostsView: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var lm: LanguageManager
+    @State private var shareURL: URL?
+    @State private var showImportPicker = false
+    @State private var showClearConfirm = false
+    @State private var deleteTarget: KnownHost?
+    @State private var pendingConflicts: [KnownHost] = []
+    @State private var infoText: String?
+    @State private var alertText: String?
+
     var body: some View {
         List {
-            ForEach(state.knownHosts, id: \.hostKey) { known in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(known.hostKey)
-                    Text(known.fingerprint).font(.caption2).foregroundColor(.secondary)
+            Section(footer: Text(lm.t("knownhosts.footer"))) {
+                if state.knownHosts.isEmpty {
+                    Text(lm.t("knownhosts.empty"))
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                ForEach(state.knownHosts.sorted { $0.hostname < $1.hostname },
+                        id: \.hostKey) { known in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("\(known.hostname):\(known.port)")
+                                .font(.subheadline.weight(.medium))
+                            if !known.algorithm.isEmpty {
+                                Text(known.algorithm)
+                                    .font(.caption2).foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Button(action: { deleteTarget = known }) {
+                                Image(systemName: "trash").foregroundColor(.red)
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                        }
+                        Text(known.fingerprint)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(dateLine(known))
+                            .font(.caption2).foregroundColor(.secondary)
+                    }
+                    .padding(.vertical, 2)
                 }
             }
-            .onDelete { offsets in
-                state.knownHosts.remove(atOffsets: offsets)
-                state.save()
+            Section {
+                Button(action: exportKnownHosts) {
+                    Label(lm.t("knownhosts.export"), systemImage: "square.and.arrow.up")
+                }
+                .disabled(state.knownHosts.isEmpty)
+                Button(action: { showImportPicker = true }) {
+                    Label(lm.t("knownhosts.import"), systemImage: "square.and.arrow.down")
+                }
+                if !state.knownHosts.isEmpty {
+                    Button(action: { showClearConfirm = true }) {
+                        Label(lm.t("knownhosts.clear"), systemImage: "trash")
+                            .foregroundColor(.red)
+                    }
+                }
             }
         }
         .listStyle(InsetGroupedListStyle())
         .navigationBarTitle(lm.t("knownhosts.title"), displayMode: .inline)
+        .sheet(item: $shareURL) { url in ShareSheet(items: [url]) }
+        .sheet(isPresented: $showImportPicker) {
+            DocumentPicker { url in
+                showImportPicker = false
+                importKnownHosts(from: url)
+            }
+        }
+        .alert(item: $deleteTarget) { known in
+            Alert(title: Text(lm.t("knownhosts.delete.title")),
+                  message: Text(lm.tf("knownhosts.delete.message", known.hostKey)),
+                  primaryButton: .destructive(Text(lm.t("common.delete"))) {
+                      state.knownHosts.removeAll { $0.hostKey == known.hostKey }
+                      state.save()
+                  },
+                  secondaryButton: .cancel(Text(lm.t("common.cancel"))))
+        }
+        .alert(isPresented: $showClearConfirm) {
+            Alert(title: Text(lm.t("knownhosts.clear.title")),
+                  message: Text(lm.t("knownhosts.clear.message")),
+                  primaryButton: .destructive(Text(lm.t("knownhosts.clear"))) {
+                      state.knownHosts.removeAll()
+                      state.save()
+                  },
+                  secondaryButton: .cancel(Text(lm.t("common.cancel"))))
+        }
+        .sheet(isPresented: Binding(get: { !pendingConflicts.isEmpty },
+                                     set: { if !$0 { pendingConflicts = [] } })) {
+            conflictSheet
+        }
+        .alert(isPresented: Binding(get: { alertText != nil || infoText != nil },
+                                     set: { if !$0 { alertText = nil; infoText = nil } })) {
+            Alert(title: Text(alertText != nil ? lm.t("common.error") : lm.t("common.done")),
+                  message: Text(alertText ?? infoText ?? ""),
+                  dismissButton: .default(Text(lm.t("common.ok"))))
+        }
+    }
+
+    private func dateLine(_ known: KnownHost) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        var text = lm.tf("knownhosts.firstseen", formatter.string(from: known.firstSeen))
+        if let lastSeen = known.lastSeen {
+            text += " · " + lm.tf("knownhosts.lastseen", formatter.string(from: lastSeen))
+        }
+        return text
+    }
+
+    private func exportKnownHosts() {
+        do {
+            let data = try KnownHostsTransfer(hosts: state.knownHosts).jsonData()
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("freeshell-known-hosts.json")
+            try data.write(to: url)
+            shareURL = url
+        } catch {
+            alertText = error.localizedDescription
+        }
+    }
+
+    private func importKnownHosts(from url: URL) {
+        guard let data = try? Data(contentsOf: url) else {
+            alertText = lm.t("knownhosts.import.failed")
+            return
+        }
+        do {
+            let imported = try KnownHostsTransfer.parse(data)
+            let result = KnownHostsMerger.merge(existing: state.knownHosts,
+                                                imported: imported)
+            state.knownHosts = result.merged
+            state.save()
+            if result.conflicts.isEmpty {
+                infoText = lm.tf("knownhosts.import.done",
+                                 result.added, result.skippedIdentical)
+            } else {
+                pendingConflicts = result.conflicts
+                infoText = nil
+            }
+        } catch {
+            alertText = lm.t("knownhosts.import.failed")
+        }
+    }
+
+    /// 导入冲突：同主机指纹不同，逐条新旧对比，用户决定保留本地或用导入覆盖。
+    private var conflictSheet: some View {
+        NavigationView {
+            List {
+                Section(header: Text(lm.t("knownhosts.conflict.title")),
+                        footer: Text(lm.t("knownhosts.conflict.footer"))) {
+                    ForEach(pendingConflicts, id: \.hostKey) { conflict in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(conflict.hostKey).font(.subheadline.weight(.medium))
+                            Text(lm.tf("knownhosts.conflict.local",
+                                       state.knownHosts.first {
+                                           $0.hostKey == conflict.hostKey
+                                       }?.fingerprint ?? "-"))
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundColor(.secondary)
+                            Text(lm.tf("knownhosts.conflict.imported", conflict.fingerprint))
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundColor(.orange)
+                            HStack(spacing: 16) {
+                                Button(lm.t("knownhosts.conflict.keep")) {
+                                    pendingConflicts.removeAll {
+                                        $0.hostKey == conflict.hostKey
+                                    }
+                                }
+                                Button(lm.t("knownhosts.conflict.replace")) {
+                                    state.knownHosts = KnownHostsMerger
+                                        .applyingConflicts([conflict], to: state.knownHosts)
+                                    state.save()
+                                    pendingConflicts.removeAll {
+                                        $0.hostKey == conflict.hostKey
+                                    }
+                                }
+                                .foregroundColor(.red)
+                            }
+                            .font(.caption.bold())
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            .navigationBarTitle(lm.t("knownhosts.conflict.title"), displayMode: .inline)
+            .navigationBarItems(trailing: Button(lm.t("common.done")) {
+                pendingConflicts = []
+            })
+        }
     }
 }
 

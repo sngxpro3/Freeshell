@@ -191,7 +191,12 @@ enum SSHConnector {
     /// 建立连接：直连 / 经 SOCKS5·HTTP 代理 / 经跳板机（可多级，递归）。
     static func connect(host: HostProfile, state: AppState,
                         passwordOverride: String? = nil,
-                        visited: Set<UUID> = []) async throws -> SSHConnection {
+                        visited: Set<UUID> = [],
+                        skipBiometricGate: Bool = false) async throws -> SSHConnection {
+        // 每主机生物识别统一拦截（自动重连由会话层显式豁免）。
+        if !skipBiometricGate {
+            try await BiometricGate.verify(host: host)
+        }
         guard !visited.contains(host.id) else {
             throw FreeshellError.message(L10n.t("error.jump.loop"))
         }

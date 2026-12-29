@@ -28,6 +28,7 @@ struct HostListView: View {
         var fingerprint: String
         var publicKey: String
         var changed: Bool
+        var expectedFingerprint: String?
         var passwordOverride: String?
         var savePassword: Bool = false
     }
@@ -114,8 +115,11 @@ struct HostListView: View {
             .alert(item: $hostKeyPrompt) { prompt in
                 Alert(
                     title: Text(prompt.changed ? lm.t("hostkey.changed.title") : lm.t("hostkey.unknown.title")),
-                    message: Text(lm.tf(prompt.changed ? "hostkey.changed.message" : "hostkey.unknown.message",
-                                        prompt.host.hostname, prompt.fingerprint)),
+                    message: Text(prompt.changed
+                        ? lm.tf("hostkey.changed.compare", prompt.host.hostname,
+                                prompt.expectedFingerprint ?? "-", prompt.fingerprint)
+                        : lm.tf("hostkey.unknown.message",
+                                prompt.host.hostname, prompt.fingerprint)),
                     primaryButton: .default(Text(lm.t("hostkey.trust"))) {
                         state.trustHost(hostname: prompt.host.hostname, port: prompt.host.port,
                                         fingerprint: prompt.fingerprint,
@@ -483,9 +487,10 @@ struct HostListView: View {
                                                       publicKey: publicKey, changed: false,
                                                       passwordOverride: passwordOverride,
                                                       savePassword: savePassword)
-                    case .hostKeyChanged(_, _, let fingerprint, let publicKey, _):
+                    case .hostKeyChanged(_, _, let fingerprint, let publicKey, let expected):
                         hostKeyPrompt = HostKeyPrompt(host: host, fingerprint: fingerprint,
                                                       publicKey: publicKey, changed: true,
+                                                      expectedFingerprint: expected,
                                                       passwordOverride: passwordOverride,
                                                       savePassword: savePassword)
                     default:

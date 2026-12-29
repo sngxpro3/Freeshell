@@ -805,8 +805,11 @@ struct TerminalScreen: View {
             }
             if let pending = session.pendingHostKey {
                 // 会话层指纹确认：首次连接核对指纹；指纹变更强警告。确认后写入已知主机并重连。
-                Text(lm.tf(pending.changed ? "hostkey.changed.message" : "hostkey.unknown.message",
-                           pending.hostname, pending.fingerprint))
+                Text(pending.changed
+                           ? lm.tf("hostkey.changed.compare", pending.hostname,
+                                   pending.expectedFingerprint ?? "-", pending.fingerprint)
+                           : lm.tf("hostkey.unknown.message",
+                                   pending.hostname, pending.fingerprint))
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundColor(pending.changed ? .red : .orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1234,25 +1237,41 @@ struct TerminalScreen: View {
     /// 不叠加 Ctrl/Alt 粘滞修饰（命令为字面文本，修饰状态保留给
     /// 下一个软键盘字符，与片段选择器行为一致）。
     private var commandBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 5) {
-                if commandBarSnippets.isEmpty {
-                    Text(lm.t("kbd.commandbar.empty"))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .padding(.vertical, 7)
-                } else {
-                    ForEach(commandBarSnippets) { snippet in
-                        keyButton(String((snippet.name.isEmpty ? snippet.command : snippet.name).prefix(18)),
-                                  scrollPress: true) {
-                            recordRecentSnippet(id: snippet.id)
-                            sendInput(Array((snippet.command + "\n").utf8))
-                        }
+        // UIKit UIScrollView 承载：SwiftUI ScrollView + 按键 DragGesture
+        // 在宽标签下会吞掉横滑（右侧片段截断滑不到），UIKit 滚动手势
+        // 与按钮点按由系统仲裁，滚动不误触、全部片段可达。
+        ZStack(alignment: .trailing) {
+            if commandBarSnippets.isEmpty {
+                Text(lm.t("kbd.commandbar.empty"))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollableKeyBar(items: commandBarSnippets.map { snippet in
+                    ScrollableKeyBar.Item(
+                        title: String((snippet.name.isEmpty
+                            ? snippet.command : snippet.name).prefix(18))) {
+                        recordRecentSnippet(id: snippet.id)
+                        sendInput(Array((snippet.command + "\n").utf8))
                     }
+                })
+                .frame(height: 38)
+                HStack(spacing: 0) {
+                    LinearGradient(gradient: Gradient(colors: [
+                        Color(UIColor.secondarySystemBackground).opacity(0),
+                        Color(UIColor.secondarySystemBackground)]),
+                                   startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 26)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .padding(.trailing, 3)
+                        .background(Color(UIColor.secondarySystemBackground))
                 }
+                .allowsHitTesting(false)
             }
-            .padding(.horizontal, 8)
-            .padding(.top, 6)
         }
     }
 
@@ -1296,26 +1315,10 @@ struct TerminalScreen: View {
     /// 符号行：横向滚动，右缘渐隐 + 箭头提示可滚动。按键按下即发
     ///（ScrollPressKey：70ms 内无横移才发，横滑滚动不误发）。
     private var symbolRow: some View {
+        // 与命令条同一 UIKit 滚动条：横滑与点按系统仲裁，右缘渐隐提示。
         ZStack(alignment: .trailing) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    ForEach(KeyboardBarLayout.symbolKeys, id: \.self) { symbol in
-                        keyButton(symbol, scrollPress: true) { sendSymbol(symbol) }
-                    }
-                    keyButton("C-c", scrollPress: true) { sendInput([0x03]) }
-                    keyButton("C-d", scrollPress: true) { sendInput([0x04]) }
-                    keyButton("C-z", scrollPress: true) { sendInput([0x1a]) }
-                    keyButton("C-l", scrollPress: true) { sendInput([0x0c]) }
-                    keyButton(lm.t("terminal.paste"), scrollPress: true) {
-                        // bracketed paste + 广播，与长按菜单粘贴一致。
-                        session.terminalView?.paste(nil)
-                    }
-                    // 给渐隐提示留出滚动余量，最后一键也能完整露出。
-                    Color.clear.frame(width: 22, height: 1)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-            }
+            ScrollableKeyBar(items: symbolBarItems)
+                .frame(height: 38)
             HStack(spacing: 0) {
                 LinearGradient(gradient: Gradient(colors: [
                     Color(UIColor.secondarySystemBackground).opacity(0),
@@ -1330,6 +1333,20 @@ struct TerminalScreen: View {
             }
             .allowsHitTesting(false)
         }
+    }
+
+    private var symbolBarItems: [ScrollableKeyBar.Item] {
+        var items = KeyboardBarLayout.symbolKeys.map { symbol in
+            ScrollableKeyBar.Item(title: symbol) { sendSymbol(symbol) }
+        }
+        items.append(ScrollableKeyBar.Item(title: "C-c") { sendInput([0x03]) })
+        items.append(ScrollableKeyBar.Item(title: "C-d") { sendInput([0x04]) })
+        items.append(ScrollableKeyBar.Item(title: "C-z") { sendInput([0x1a]) })
+        items.append(ScrollableKeyBar.Item(title: "C-l") { sendInput([0x0c]) })
+        items.append(ScrollableKeyBar.Item(title: lm.t("terminal.paste")) {
+            session.terminalView?.paste(nil)
+        })
+        return items
     }
 
     @ViewBuilder
@@ -1508,6 +1525,82 @@ struct PressDownKey<Content: View>: View {
     }
 }
 
+/// UIKit 横向滚动按键条（命令一键条）：UIScrollView + UIButton，
+/// 系统手势仲裁保证横滑滚动与点按互不吞噬；右端留白让最后一键
+/// 能完整露出（配合 SwiftUI 层右缘渐隐提示）。
+struct ScrollableKeyBar: UIViewRepresentable {
+    struct Item {
+        var title: String
+        var action: () -> Void
+    }
+    var items: [Item]
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scrollView = UIScrollView()
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.alwaysBounceHorizontal = true
+        scrollView.delaysContentTouches = false
+        scrollView.canCancelContentTouches = true
+        let stack = UIStackView()
+        stack.axis = .horizontal
+        stack.spacing = 5
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -30),
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -2),
+            stack.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor, constant: -8),
+        ])
+        context.coordinator.stack = stack
+        context.coordinator.rebuild(items: items)
+        return scrollView
+    }
+
+    func updateUIView(_ scrollView: UIScrollView, context: Context) {
+        context.coordinator.rebuild(items: items)
+    }
+
+    final class Coordinator: NSObject {
+        weak var stack: UIStackView?
+        private var actions: [() -> Void] = []
+        private var titles: [String] = []
+
+        func rebuild(items: [Item]) {
+            guard let stack else { return }
+            let newTitles = items.map { $0.title }
+            actions = items.map { $0.action }
+            guard newTitles != titles else { return }
+            titles = newTitles
+            for view in stack.arrangedSubviews {
+                stack.removeArrangedSubview(view)
+                view.removeFromSuperview()
+            }
+            for (index, item) in items.enumerated() {
+                let button = UIButton(type: .system)
+                button.setTitle(item.title, for: .normal)
+                button.titleLabel?.font = .monospacedSystemFont(ofSize: 12.5, weight: .medium)
+                button.setTitleColor(.label, for: .normal)
+                button.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.15)
+                button.layer.cornerRadius = 7
+                button.contentEdgeInsets = UIEdgeInsets(top: 7, left: 9, bottom: 7, right: 9)
+                button.tag = index
+                button.addTarget(self, action: #selector(tapped(_:)), for: .touchUpInside)
+                stack.addArrangedSubview(button)
+            }
+        }
+
+        @objc private func tapped(_ sender: UIButton) {
+            guard actions.indices.contains(sender.tag) else { return }
+            actions[sender.tag]()
+        }
+    }
+}
+
 /// 横向滚动区内的按下触发按键。权衡：纯 DragGesture(minimumDistance:0)
 /// 按下即发会与 ScrollView 横滑抢手势——要么滚动被键吞掉，要么滚动
 /// 起步先误发一个符号。方案：simultaneousGesture 与滚动并行识别，
@@ -1624,6 +1717,7 @@ struct SessionMonitorSheet: View {
                 })
         }
         .onAppear {
+            monitor.fullMode = true
             if let connection = session.connection {
                 monitor.start(connection: connection, host: session.host, state: state)
             }
