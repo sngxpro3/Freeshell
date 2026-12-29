@@ -15,11 +15,11 @@
       "category": "utilities",
       "versions": [
         {
-          "version": "1.0.6",
-          "buildVersion": "7",
+          "version": "1.0.7",
+          "buildVersion": "8",
           "date": "2026-12-29",
-          "downloadURL": "https://github.com/sngxpro3/Freeshell/releases/download/v1.0.6/Freeshell.ipa",
-          "size": 9557713,
+          "downloadURL": "https://github.com/sngxpro3/Freeshell/releases/download/v1.0.7/Freeshell.ipa",
+          "size": 9616335,
           "minOSVersion": "14.0"
         }
       ]
