@@ -37,19 +37,27 @@ public struct KnownHostsTransfer: Codable, Equatable {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
             let parts = line.split(separator: " ").map(String.init)
+            let knownAlgorithms = ["ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256",
+                                   "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+                                   "sk-ssh-ed25519@openssh.com",
+                                   "sk-ecdsa-sha2-nistp256@openssh.com"]
             guard parts.count >= 3, !parts[0].hasPrefix("|"),
-                  let keyBlob = Data(base64Encoded: parts[2]) else { continue }
+                  knownAlgorithms.contains(parts[1]),
+                  let keyBlob = Data(base64Encoded: parts[2]),
+                  keyBlob.count >= 16 else { continue }
             let fingerprint = "SHA256:" + Data(SHA256.hash(data: keyBlob)).base64EncodedString()
                 .trimmingCharacters(in: CharacterSet(charactersIn: "="))
+            var inheritedPort = 22
             for entry in parts[0].split(separator: ",") {
                 var hostname = String(entry)
-                var port = 22
+                var port = inheritedPort
                 if hostname.hasPrefix("["), let close = hostname.firstIndex(of: "]") {
                     let rest = hostname[hostname.index(after: close)...]
                     if rest.hasPrefix(":"), let parsed = Int(rest.dropFirst()) {
                         port = parsed
                     }
                     hostname = String(hostname[hostname.index(after: hostname.startIndex)..<close])
+                    inheritedPort = port
                 }
                 guard !hostname.isEmpty else { continue }
                 let publicKeyLine = "\(parts[1]) \(parts[2])"
