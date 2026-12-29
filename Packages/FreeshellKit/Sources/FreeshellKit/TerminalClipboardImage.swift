@@ -36,10 +36,10 @@ public enum OSC52Parser {
         let maxBase64Length = (maxBytes + 2) / 3 * 4 + 4
         guard compact.count <= maxBase64Length else { return .tooLarge }
         guard isBase64(compact),
-              let decoded = Data(base64Encoded: compact),
-              decoded.count <= maxBytes else {
-            return decodedCountExceeds(compact) ? .tooLarge : .invalid
+              let decoded = Data(base64Encoded: compact) else {
+            return .invalid
         }
+        guard decoded.count <= maxBytes else { return .tooLarge }
         guard let text = String(data: decoded, encoding: .utf8) else {
             return .invalid
         }
@@ -60,7 +60,7 @@ public enum OSC52Parser {
     /// 选择区只保留协议字符，防回送时注入其它序列；空回退 "c"。
     public static func sanitizedSelection(_ selection: String) -> String {
         let allowed = Set("cpqs01234567")
-        let filtered = String(selection.filter { allowed.contains($0) }.prefix(8))
+        let filtered = String(selection.prefix(while: { allowed.contains($0) }).prefix(8))
         return filtered.isEmpty ? "c" : filtered
     }
 

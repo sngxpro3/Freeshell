@@ -38,13 +38,13 @@ final class SessionRestoreTests: XCTestCase {
     }
 
     func testScrollbackPerSessionCapKeepsTail() {
-        let long = (0..<4000).map { "line-\($0)" }.joined(separator: "\n")
+        let long = (0..<9000).map { "line-\($0)" }.joined(separator: "\n")
         let archive = SessionRestorePolicy.sanitize(
             SessionRestoreArchive(sessions: [snapshot(scrollback: long)]))
         let text = archive.sessions[0].scrollbackText
         XCTAssertLessThanOrEqual(
             text.count, SessionRestorePolicy.maxScrollbackCharactersPerSession)
-        XCTAssertTrue(text.hasSuffix("line-3999"))
+        XCTAssertTrue(text.hasSuffix("line-8999"))
         XCTAssertFalse(text.contains("line-0\n"))
     }
 
