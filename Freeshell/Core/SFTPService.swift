@@ -852,7 +852,7 @@ final class SFTPService: ObservableObject {
                                   remoteSize: size,
                                   remoteModifiedAt: localModified,
                                   partialBytes: offset)
-        func persistMeta() {
+        nonisolated func persistMeta(_ meta: ResumeMetadata) {
             if let data = try? JSONEncoder().encode(meta) {
                 UserDefaults.standard.set(data, forKey: metaKey)
             }
@@ -865,7 +865,7 @@ final class SFTPService: ObservableObject {
             }
             var flags: SFTPOpenFileFlags = [.write, .create]
             if truncate { flags.insert(.truncate) }
-            persistMeta()
+            persistMeta(meta)
             var cancelled = false
             var chunksSinceMetaSave = 0
             try await client.withFile(filePath: remotePath, flags: flags) { remote in
@@ -888,12 +888,12 @@ final class SFTPService: ObservableObject {
                     if chunksSinceMetaSave >= 16 {
                         chunksSinceMetaSave = 0
                         meta.partialBytes = offset
-                        persistMeta()
+                        persistMeta(meta)
                     }
                 }
             }
             meta.partialBytes = offset
-            persistMeta()
+            persistMeta(meta)
             if cancelled {
                 updateTransfer(itemID) { $0.state = "cancelled" }
                 return

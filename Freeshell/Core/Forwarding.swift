@@ -225,8 +225,8 @@ final class ForwardingService: ObservableObject {
                             }
                             Task {
                                 await Self.glue(localChannel, remote,
-                                                initialFromA: leftover,
                                                 bufferB: remoteBuffer,
+                                                initialFromA: leftover,
                                                 counter: counter,
                                                 onStatsChanged: {
                                                     self.scheduleStatsPublish(rule.id)
@@ -724,7 +724,7 @@ final class GlueHandler: ChannelInboundHandler {
            channelEvent == .inputClosed {
             onInputClosed()
         } else {
-            context.fireChannelInboundEventTriggered(event)
+            context.fireUserInboundEventTriggered(event)
         }
     }
     func channelInactive(context: ChannelHandlerContext) {

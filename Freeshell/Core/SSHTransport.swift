@@ -480,7 +480,7 @@ enum ProxyDialer {
                     .buffer(capacity: buffer.count)
                 buf.writeBytes(buffer)
                 buffer.removeAll()
-                context.fireChannelRead(wrapInboundIn(buf))
+                context.fireChannelRead(NIOAny(buf))
             }
             _ = context.pipeline.removeHandler(self)
         }
