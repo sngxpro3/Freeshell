@@ -27,7 +27,7 @@ final class KnownHostsAndMonitorTests: XCTestCase {
 
     func testParseOpenSSHKnownHosts() throws {
         // 公钥 blob 为任意 base64，指纹应为其 SHA256。
-        let blob = Data("fake-key-blob".utf8).base64EncodedString()
+        let blob = Data("fake-key-blob-for-test-0123456789".utf8).base64EncodedString()
         let text = """
         # comment
         example.com ssh-ed25519 \(blob)
