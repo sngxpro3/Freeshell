@@ -67,16 +67,16 @@ struct TerminalTheme: Identifiable, Equatable {
 enum FSDesign {
     static let cornerRadius: CGFloat = 16
     /// 卡片底色：分组背景之上的次级底色，深浅色自动适配。
-    static var cardBackground: Color { Color(.secondarySystemGroupedBackground) }
+    static var cardBackground: SwiftUI.Color { SwiftUI.Color(.secondarySystemGroupedBackground) }
     /// 页面底色（分组灰），与 List/Form 的 insetGrouped 底色一致。
-    static var pageBackground: Color { Color(.systemGroupedBackground) }
-    static var border: Color { Color(.separator).opacity(0.35) }
+    static var pageBackground: SwiftUI.Color { SwiftUI.Color(.systemGroupedBackground) }
+    static var border: SwiftUI.Color { SwiftUI.Color(.separator).opacity(0.35) }
 }
 
 /// 圆角图标底座：统一图标层级，tint 区分功能类别。
 struct FSIconTile: View {
     var systemName: String
-    var tint: Color = .accentColor
+    var tint: SwiftUI.Color = .accentColor
     var size: CGFloat = 36
     var body: some View {
         ZStack {
@@ -95,7 +95,7 @@ struct FSIconTile: View {
 struct FSSectionHeader: View {
     var title: String
     var icon: String?
-    var tint: Color = .accentColor
+    var tint: SwiftUI.Color = .accentColor
     var body: some View {
         HStack(spacing: 6) {
             if let icon {
@@ -139,7 +139,7 @@ extension View {
 /// 状态小徽标（如延迟 ms、更新时间）。
 struct FSPillBadge: View {
     var text: String
-    var tint: Color = .accentColor
+    var tint: SwiftUI.Color = .accentColor
     var body: some View {
         Text(text)
             .font(.caption2).fontWeight(.semibold)
@@ -154,7 +154,7 @@ struct FSPillBadge: View {
 /// 整行可点的操作卡（首次引导、频道入口等共用）。
 struct FSActionRow: View {
     var icon: String
-    var tint: Color = .accentColor
+    var tint: SwiftUI.Color = .accentColor
     var title: String
     var subtitle: String?
     var action: () -> Void
@@ -207,7 +207,7 @@ struct MetricCard: View {
     var percent: Double?
     var subtitle: String?
     var icon: String?
-    var tint: Color = .accentColor
+    var tint: SwiftUI.Color = .accentColor
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {

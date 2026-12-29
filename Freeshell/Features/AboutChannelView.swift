@@ -70,8 +70,8 @@ struct AboutChannelSection: View {
         }
         .padding(14)
         .background(LinearGradient(
-            gradient: Gradient(colors: [Color(red: 0.16, green: 0.62, blue: 0.92),
-                                        Color(red: 0.10, green: 0.45, blue: 0.82)]),
+            gradient: Gradient(colors: [SwiftUI.Color(red: 0.16, green: 0.62, blue: 0.92),
+                                        SwiftUI.Color(red: 0.10, green: 0.45, blue: 0.82)]),
             startPoint: .topLeading, endPoint: .bottomTrailing))
         .cornerRadius(FSDesign.cornerRadius)
         .contentShape(Rectangle())
@@ -115,10 +115,10 @@ struct AboutChannelSection: View {
         VStack(spacing: 10) {
             Button(action: { open(Self.channelURL) }) {
                 Label(lm.t("about.channel.open"), systemImage: "paperplane.fill")
-                    .font(.subheadline).fontWeight(.semibold)
+                    .font(.system(size: 15, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11)
-                    .background(Color(red: 0.13, green: 0.55, blue: 0.88))
+                    .background(SwiftUI.Color(red: 0.13, green: 0.55, blue: 0.88))
                     .foregroundColor(.white)
                     .cornerRadius(12)
             }

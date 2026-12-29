@@ -37,7 +37,7 @@ final class FreeshellTerminalView: TerminalView {
         // 不易冲过头；方向锁定防斜向漂移；状态栏点按不跳回顶部；
         // 内容宽恰为 cols×cellW，横向指示条只是噪声，关掉。
         decelerationRate = UIScrollView.DecelerationRate(rawValue: 0.994)
-        directionalLockEnabled = true
+        isDirectionalLockEnabled = true
         scrollsToTop = false
         showsHorizontalScrollIndicator = false
         showsVerticalScrollIndicator = true

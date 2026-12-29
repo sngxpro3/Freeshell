@@ -58,52 +58,7 @@ struct HostListView: View {
                 if state.hosts.isEmpty {
                     onboardingView
                 } else {
-                    List {
-                        Section {
-                            HStack(spacing: 8) {
-                                Image(systemName: "magnifyingglass").foregroundColor(.secondary)
-                                TextField(lm.t("hosts.search"), text: $search)
-                                    .autocapitalization(.none).disableAutocorrection(true)
-                                if !search.isEmpty {
-                                    Button(action: { search = "" }) {
-                                        Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
-                                    }
-                                    .buttonStyle(PlainButtonStyle())
-                                    .accessibilityLabel(lm.t("ui.hosts.search.clear"))
-                                }
-                            }
-                            .padding(.horizontal, 10).padding(.vertical, 8)
-                            .background(Color(.tertiarySystemFill))
-                            .cornerRadius(10)
-                        }
-                        if filtered.isEmpty {
-                            Section {
-                                EmptyStateView(icon: "magnifyingglass",
-                                               title: lm.t("ui.hosts.search.empty.title"),
-                                               message: lm.t("ui.hosts.search.empty.message"),
-                                               actionTitle: lm.t("ui.hosts.search.clear")) {
-                                    search = ""
-                                }
-                            }
-                        }
-                        ForEach(state.groups, id: \.self) { group in
-                            let hosts = filtered.filter { ($0.group.isEmpty ? "__default__" : $0.group) == group }
-                            if !hosts.isEmpty {
-                                Section(header: FSSectionHeader(
-                                    title: group == "__default__" ? lm.t("hosts.group.default") : group,
-                                    icon: group == "__default__" ? "server.rack" : "folder.fill")) {
-                                    ForEach(hosts) { host in
-                                        hostRowWithSwipe(host)
-                                    }
-                                    .onDelete { offsets in
-                                        for index in offsets { deleteHost(hosts[index]) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .listStyle(InsetGroupedListStyle())
-                    .fsContentWidth(820)
+                    hostListView
                 }
             }
             .background(FSDesign.pageBackground.edgesIgnoringSafeArea(.all))
@@ -216,6 +171,55 @@ struct HostListView: View {
                   },
                   secondaryButton: .cancel(Text(lm.t("common.cancel"))))
         }
+    }
+
+    private var hostListView: some View {
+            List {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundColor(.secondary)
+                        TextField(lm.t("hosts.search"), text: $search)
+                            .autocapitalization(.none).disableAutocorrection(true)
+                        if !search.isEmpty {
+                            Button(action: { search = "" }) {
+                                Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                            .accessibilityLabel(lm.t("ui.hosts.search.clear"))
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .background(SwiftUI.Color(.tertiarySystemFill))
+                    .cornerRadius(10)
+                }
+                if filtered.isEmpty {
+                    Section {
+                        EmptyStateView(icon: "magnifyingglass",
+                                       title: lm.t("ui.hosts.search.empty.title"),
+                                       message: lm.t("ui.hosts.search.empty.message"),
+                                       actionTitle: lm.t("ui.hosts.search.clear")) {
+                            search = ""
+                        }
+                    }
+                }
+                ForEach(state.groups, id: \.self) { group in
+                    let hosts = filtered.filter { ($0.group.isEmpty ? "__default__" : $0.group) == group }
+                    if !hosts.isEmpty {
+                        Section(header: FSSectionHeader(
+                            title: group == "__default__" ? lm.t("hosts.group.default") : group,
+                            icon: group == "__default__" ? "server.rack" : "folder.fill")) {
+                            ForEach(hosts) { host in
+                                hostRowWithSwipe(host)
+                            }
+                            .onDelete { offsets in
+                                for index in offsets { deleteHost(hosts[index]) }
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(InsetGroupedListStyle())
+            .fsContentWidth(820)
     }
 
     /// 左滑快捷操作：连接/收藏/编辑/删除（iOS 15+ swipeActions，低版本保留长按菜单）。
@@ -362,7 +366,7 @@ struct HostListView: View {
                             subtitle: lm.t("ui.hosts.add.subtitle")) {
                     showAdd = true
                 }
-                FSActionRow(icon: "square.and.arrow.down.fill", tint: Color(red: 0.0, green: 0.58, blue: 0.55),
+                FSActionRow(icon: "square.and.arrow.down.fill", tint: SwiftUI.Color(red: 0.0, green: 0.58, blue: 0.55),
                             title: lm.t("hosts.import.sshconfig"),
                             subtitle: lm.t("ui.hosts.import.subtitle")) {
                     showImport = true
