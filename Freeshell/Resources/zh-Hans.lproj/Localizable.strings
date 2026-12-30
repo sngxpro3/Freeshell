@@ -275,6 +275,17 @@
 "settings.keyboardbar.order.reset" = "恢复默认顺序";
 "settings.connection" = "连接";
 "settings.liveactivity" = "Live Activity（iOS 16.1+）";
+"settings.widget.title" = "小组件";
+"settings.widget.group.status" = "App Group";
+"settings.widget.group.available" = "可用";
+"settings.widget.group.unavailable" = "不可用（小组件读不到数据）";
+"settings.widget.group.current" = "当前组";
+"settings.widget.group.none" = "无";
+"settings.widget.snapshot.updated" = "快照更新";
+"settings.widget.snapshot.never" = "从未写入";
+"settings.widget.snapshot.hosts" = "%d 台主机";
+"settings.widget.refresh" = "重新检测";
+"settings.widget.help" = "证书未授权 App Group 时小组件读不到数据。用 lcsign 重签并关闭「移除 embedded」，再删除旧小组件重新添加；连接一台主机后会自动同步。";
 "settings.disconnect.notify" = "断开时通知";
 "settings.background.note" = "iOS 不允许 App 在后台长期保持 SSH 连接：切后台后连接可能被系统挂起或断开，回到前台会自动重连；用 tmux 会话可保留现场。Live Activity 只显示最近一次已知状态，不代表后台连接存活。";
 "deploykey.title" = "一键部署公钥";
@@ -813,3 +824,7 @@
 "sftp.delete.batch.confirm" = "确定删除选中的 %d 项？目录将递归删除，此操作不可恢复。";
 "sftp.delete.batch" = "删除选中（%d）";
 "sftp.delete.stillExists" = "删除后文件仍存在，可能权限不足。";
+"monitor.entry.title" = "监控";
+"sftp.save.success" = "已保存 %@";
+"sftp.save.failed" = "保存失败：%@";
+"sftp.save.saving" = "保存中…";

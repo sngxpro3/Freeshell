@@ -15,7 +15,7 @@
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**当前版本 v1.0.9 (10)** · 开发者：公众号少年歌行pro
+**当前版本 v1.0.10 (11)** · 开发者：公众号少年歌行pro
 
 📣 Telegram 频道 [@sngxpost](https://t.me/sngxpost) — 新版本与更新通知
 
@@ -164,7 +164,7 @@ FinalShell 式的服务器状态面板，搬到手机上：
 
 - 桌面小组件做信息面板（参考 Scripting 数据面板思路）：小/中/大三种尺寸，显示主机名、在线状态、CPU / 内存 / 磁盘进度、网络速率、负载、运行时长、更新时间；中/大尺寸可多台主机同屏。
 - 锁屏小组件（iOS 16+）：圆形 / 矩形 / 单行。点按小组件深链 `freeshell://host/<id>` 直达对应主机。
-- 小组件不直连 SSH：主 App 采样后把快照写入 App Group 共享容器，扩展只读快照；快照超过 30 分钟明确标注过期，不假装实时。自签环境若 App Group entitlement 被签名工具改掉，小组件会显示降级占位，重新签名时保留 App Group 即可恢复。
+- 小组件不直连 SSH：主 App 采样后把快照写入 App Group 共享容器，扩展只读快照；快照超过 30 分钟明确标注过期，不假装实时。App Group 自动适配：运行时读取证书已授权的共享组并自动选用，不写死组名，lcsign 等证书直签也能共享小组件数据；保存主机/连接成功即自动写入快照，不必先进监控页。无可用组时小组件空状态与设置自检会明确告知处理步骤。iOS 26+ 小组件支持液态玻璃与系统透明/着色模式。
 - Shortcuts / App Intents（iOS 16+）：「打开 Freeshell」「服务器状态」「连接主机」「在主机上运行命令」，后两者可指定主机（及命令）参数，标题中英双语。控制中心一键连接组件（iOS 18+）连接第一台主机；锁屏小组件（iOS 16+）深链直达主机。小组件语言跟随 App 内语言选择。
 - 预置 18 条常用命令片段（系统概览、磁盘排行、端口占用、Docker、日志等，含 `{{变量}}`），中英双语；老用户升级自动补种一次，不覆盖已有片段，删掉不补回。
 - 交互式小组件与 Live Activity 按钮（iOS 17+）：重连/运行片段/断开，低版本退化为深链。
@@ -205,7 +205,7 @@ FinalShell 式的服务器状态面板，搬到手机上：
 
 ## 🧪 邀请测试
 
-**v1.0.9 已基本稳定，现邀请大家实机测试并反馈。**
+**v1.0.10 已基本稳定，现邀请大家实机测试并反馈。**
 
 1. **下载安装**：到 [Releases](https://github.com/sngxpro3/Freeshell/releases/latest) 下载 `Freeshell.ipa` 自签安装；或把 AltStore 源添加到 AltStore/SideStore 后一键安装并接收更新：
    `https://raw.githubusercontent.com/sngxpro3/Freeshell/main/altstore-source.json`
@@ -216,7 +216,7 @@ FinalShell 式的服务器状态面板，搬到手机上：
 
 - 系统要求：**iOS 14.0 及以上**（iPhone / iPad）。最低版本依据：Citadel 0.9.2 与 SwiftTerm 1.21.0 均声明 iOS 14，GitHub Actions 以 Xcode 26 系列工具链编译 iOS 14 目标；注意未来 Xcode 27 起不再支持低于 iOS 15 的部署目标，届时最低版本会被迫抬到 15。
 - Release 提供**未签名 IPA**（`Freeshell.ipa` + SHA256 校验文件），需自行签名安装：AltStore / SideStore / TrollStore（视系统版本）/ 开发者证书均可。免费 Apple ID 签名 7 天过期需重签，付费开发者证书一年。
-- 签名时请尽量保留 App Group（`group.com.sngxpro3.freeshell`）与 Keychain 共享组，否则小组件快照与部分凭据共享会降级（App 本体功能不受影响）。
+- 小组件共享组自动适配证书已授权的 App Group。**lcsign 证书直签注意：不要开启「移除 embedded」**（会删描述文件导致共享组失效），不要另外导入 entitlements 文件；重签后若小组件仍无数据，删掉旧小组件重新添加。设置页有小组件自检可查看当前组与快照状态。
 - 也可以从源码构建：`brew install xcodegen && xcodegen generate` 后用 Xcode 打开 `Freeshell.xcodeproj`，或直接看 `.github/workflows/build-ios.yml` 的 CI 流程。
 
 ### 实机测试清单
@@ -248,6 +248,13 @@ FinalShell 式的服务器状态面板，搬到手机上：
 - [ ] v1.0.4：SFTP 拖放（iOS 16+）、高亮编辑、远程搜索点开定位；小组件/Live Activity 按钮（iOS 17+）
 
 ## 📝 更新日志
+
+### v1.0.10 (11) — 2026-12-30
+
+- 小组件 App Group 自动适配：运行时读证书已授权共享组并自动选用同一可用组，不写死组名，lcsign 证书直签可用（勿开「移除 embedded」）；保存主机/连接成功/断开自动写小组件快照，不必先进监控页，连接期间低频采样、省电降频
+- 设置页小组件自检（组可用性/当前组/快照时间/主机数）；小组件无数据空状态明确写处理步骤；iOS 26+ 液态玻璃与透明/着色模式适配，低版本毛玻璃回退
+- SFTP 编辑保存成功 toast 提示，失败在编辑器内明示原因可重试，真冲突保留强制覆盖确认
+- 监控入口外置到终端页右上方与「文件」并排；iPad 多窗口/Stage Manager/分屏与 Duo 折叠布局核查修复（分屏焦点、导航项去重、窗格身份保留）
 
 ### v1.0.9 (10) — 2026-12-30
 

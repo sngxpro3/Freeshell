@@ -87,7 +87,7 @@ struct HostDetailView: View {
             }
         }
         .onDisappear {
-            monitor.stop()
+            monitor.stop(markWidgetOffline: false)
             attachedGeneration = nil
         }
         .background(sessionChangeObserver)
@@ -110,7 +110,7 @@ struct HostDetailView: View {
             if enabled, let session {
                 attachServices(session, force: true)
             } else if !enabled {
-                monitor.stop()
+                monitor.stop(markWidgetOffline: false)
             }
         }
         .onChange(of: segment) { newSegment in
@@ -184,7 +184,11 @@ struct HostDetailView: View {
         }
     }
 
+    /// 未连接占位：可滚动 + 限宽居中。矮窗（横屏手机 / Duo
+    /// 折叠横屏 / Stage Manager 矮窗）指纹长文案与按钮不再
+    /// 被裁切，宽屏（iPad/展开）内容不横向拉满。
     private var connectPlaceholder: some View {
+        ScrollView {
         VStack(spacing: 16) {
             Image(systemName: "terminal").font(.largeTitle).foregroundColor(.secondary)
             Text("\(liveHost.username.isEmpty ? "root" : liveHost.username)@\(liveHost.hostname):\(liveHost.port)")
@@ -231,10 +235,13 @@ struct HostDetailView: View {
             Button(action: { showDiagnostics = true }) {
                 Label(lm.t("diag.title"), systemImage: "waveform.path.ecg")
             }
-            Spacer()
         }
-        .padding(.top, 60)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.top, 48)
+        .padding(.bottom, 24)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
+        }
     }
 
     private func connect() {

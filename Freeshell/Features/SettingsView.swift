@@ -37,6 +37,7 @@ struct SettingsView: View {
     @State private var updateInfo: UpdateChecker.ReleaseInfo?
     @State private var checkingUpdate = false
     @State private var showClearRestoreConfirm = false
+    @State private var widgetCheckTick = 0
 
     var body: some View {
         NavigationView {
@@ -335,6 +336,51 @@ struct SettingsView: View {
                             }
                         }))
                 }
+                Section(header: FSSectionHeader(title: lm.t("settings.widget.title"),
+                                                icon: "square.grid.2x2.fill",
+                                                tint: .orange)) {
+                    // 小组件自检：App Group 可用性/当前组/快照时间与主机数。
+                    // widgetCheckTick 仅用于手动重新检测后刷新本区。
+                    HStack {
+                        Text(lm.t("settings.widget.group.status"))
+                        Spacer()
+                        Text(lm.t(widgetGroupAvailable
+                                  ? "settings.widget.group.available"
+                                  : "settings.widget.group.unavailable"))
+                            .foregroundColor(widgetGroupAvailable ? .green : .red)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    HStack {
+                        Text(lm.t("settings.widget.group.current"))
+                        Spacer()
+                        Text(widgetGroupID ?? lm.t("settings.widget.group.none"))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    HStack {
+                        Text(lm.t("settings.widget.snapshot.updated"))
+                        Spacer()
+                        Text(widgetSnapshotUpdatedText)
+                            .foregroundColor(.secondary)
+                    }
+                    HStack {
+                        Text(lm.t("settings.widget.title"))
+                        Spacer()
+                        Text(lm.tf("settings.widget.snapshot.hosts",
+                                   widgetSnapshotHostCount))
+                            .foregroundColor(.secondary)
+                    }
+                    Button(lm.t("settings.widget.refresh")) {
+                        AppGroupResolver.resolve(forceRefresh: true)
+                        widgetCheckTick += 1
+                    }
+                    if !widgetGroupAvailable {
+                        Text(lm.t("settings.widget.help"))
+                            .font(.caption).foregroundColor(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 Section(header: FSSectionHeader(title: lm.t("settings.restore.title"),
                                                 icon: "clock.arrow.circlepath",
                                                 tint: .purple),
@@ -622,6 +668,38 @@ struct SettingsView: View {
             newPIN = ""; currentPIN = ""; confirmPIN = ""
             pendingImportData = nil
         }
+    }
+
+
+    // MARK: - 小组件自检
+
+    private var widgetGroupAvailable: Bool {
+        _ = widgetCheckTick
+        return AppGroupResolver.isAppGroupAvailable
+    }
+
+    private var widgetGroupID: String? {
+        _ = widgetCheckTick
+        return AppGroupResolver.selectedGroupID
+    }
+
+    private var widgetSnapshot: WidgetSnapshot? {
+        _ = widgetCheckTick
+        return WidgetSnapshotStore().load()
+    }
+
+    private var widgetSnapshotHostCount: Int {
+        widgetSnapshot?.hosts.count ?? 0
+    }
+
+    private var widgetSnapshotUpdatedText: String {
+        guard let generatedAt = widgetSnapshot?.generatedAt else {
+            return lm.t("settings.widget.snapshot.never")
+        }
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter.string(from: generatedAt)
     }
 
     private var notifyPermissionTextKey: String {

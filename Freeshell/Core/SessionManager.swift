@@ -374,6 +374,7 @@ final class TerminalSession: ObservableObject, Identifiable {
             appState.markConnected(host.id)
             appState.touchKnownHost(hostname: host.hostname, port: host.port)
             state = .connected
+            WidgetSnapshotWriter.writeBasic(host: host, online: true, state: appState)
             lastActiveAt = Date()
             onRestoreDirty?()
             onConnectionStateChanged?()
@@ -408,6 +409,7 @@ final class TerminalSession: ObservableObject, Identifiable {
             connection = nil
             writer = nil
             state = .disconnected(error.localizedDescription)
+            WidgetSnapshotWriter.writeBasic(host: host, online: false, state: appState)
             lastError = error.localizedDescription
             onRestoreDirty?()
             onConnectionStateChanged?()
@@ -893,6 +895,7 @@ final class TerminalSession: ObservableObject, Identifiable {
         writer = nil
         latencyMs = nil
         state = .disconnected(reason)
+        WidgetSnapshotWriter.writeBasic(host: host, online: false, state: appState)
         lastError = reason
         onRestoreDirty?()
         onConnectionStateChanged?()

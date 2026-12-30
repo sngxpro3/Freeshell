@@ -15,7 +15,7 @@
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**目前版本 v1.0.9 (10)** · 開發者：公眾號少年歌行pro
+**目前版本 v1.0.10 (11)** · 開發者：公眾號少年歌行pro
 
 📣 Telegram 頻道 [@sngxpost](https://t.me/sngxpost) — 新版本與更新通知
 
@@ -164,7 +164,7 @@ FinalShell 式的伺服器狀態面板，移到手機上：
 
 - 桌面小工具作為資訊面板（參考 Scripting 資料面板的設計思路）：小/中/大三種尺寸，顯示主機名稱、線上狀態、CPU / 記憶體 / 磁碟進度、網路速率、負載、執行時間、更新時間；中/大尺寸可同時顯示多台主機。
 - 鎖定畫面小工具（iOS 16+）：圓形 / 矩形 / 單行。點一下小工具深層連結 `freeshell://host/<id>` 直達對應主機。
-- 小工具不直接連線 SSH：主 App 取樣後把快照寫入 App Group 共享容器，擴充功能唯讀快照；快照超過 30 分鐘明確標示已過期，不假裝即時。自行簽署環境若 App Group entitlement 被簽署工具改掉，小工具會顯示降級佔位符，重新簽署時保留 App Group 即可恢復正常。
+- 小工具不直接連線 SSH：主 App 取樣後把快照寫入 App Group 共享容器，擴充功能唯讀快照；快照超過 30 分鐘明確標示已過期，不假裝即時。自行簽署環境若 App Group entitlement 被簽署工具改掉，小工具會顯示降級佔位符，重新簽署時保留 App Group 即可恢復正常。 v1.0.10 起共享組自動適配證書已授權的組（lcsign 證書直簽可用，勿開「移除 embedded」），保存主機/連接即自動寫入小組件資料，iOS 26+ 支援液態玻璃。
 - Shortcuts / App Intents（iOS 16+）：「開啟 Freeshell」「伺服器狀態」「連線主機」「在主機上執行命令」，後兩者可指定主機（及命令）參數，標題支援三語。控制中心一鍵連線控制項（iOS 18+）連線第一台主機；鎖定畫面小工具（iOS 16+）深層連結直達主機。小工具語言跟隨 App 內語言選擇。
 - 內建 13 條常用命令片段（系統概覽、磁碟排行、連接埠佔用、Docker、記錄等，含 `{{變數}}`），支援三語；舊使用者升級自動補齊一次，不覆寫已有片段，刪除後不補回。
 - 互動式小工具按鈕（iOS 17+）首版不做假的重新整理功能，只提供深層連結；原因見原始碼註解。
@@ -205,7 +205,7 @@ FinalShell 式的伺服器狀態面板，移到手機上：
 
 ## 🧪 邀請測試
 
-**v1.0.9 已基本穩定，現邀請大家實機測試並回饋。**
+**v1.0.10 已基本穩定，現邀請大家實機測試並回饋。**
 
 1. **下載安裝**：到 [Releases](https://github.com/sngxpro3/Freeshell/releases/latest) 下載 `Freeshell.ipa` 自簽安裝；或把 AltStore 來源加入 AltStore/SideStore 後一鍵安裝並接收更新：
    `https://raw.githubusercontent.com/sngxpro3/Freeshell/main/altstore-source.json`
@@ -248,6 +248,12 @@ FinalShell 式的伺服器狀態面板，移到手機上：
 - [ ] v1.0.4：SFTP 拖放（iOS 16+）、醒目提示編輯、遠端搜尋點一下定位；小工具/Live Activity 按鈕（iOS 17+）
 
 ## 📝 更新記錄
+
+### v1.0.10 (11) — 2026-12-30
+
+- 小組件 App Group 自動適配：執行時讀證書已授權共享組並自動選用同一可用組，不寫死組名，lcsign 證書直簽可用（勿開「移除 embedded」）；保存主機/連接成功/斷開自動寫快照，連接期間低頻採樣
+- 設定頁小組件自檢；無資料空狀態明確寫處理步驟；iOS 26+ 液態玻璃與透明/著色模式，低版本毛玻璃回退
+- SFTP 保存成功提示、失敗明示原因可重試；監控入口外置到終端右上方與「檔案」並排；iPad/Duo 佈局核查修復
 
 ### v1.0.9 (10) — 2026-12-30
 

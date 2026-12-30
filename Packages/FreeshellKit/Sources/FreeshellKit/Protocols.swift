@@ -667,10 +667,8 @@ public enum PingTargetResolver {
 public enum MonitorTiming {
     public static func effectiveInterval(base: Double, fullMode: Bool,
                                          powerSaving: Bool) -> Double {
-        var interval = max(base.isFinite ? base : 2, 1)
-        if powerSaving { interval *= 3 }
-        if !fullMode { interval = max(interval, 5) }
-        return interval
+        WidgetSamplingPolicy.interval(base: base, fullMode: fullMode,
+                                      powerSaving: powerSaving)
     }
     public static func customEffectiveInterval(base: Double, powerSaving: Bool) -> Double {
         max(base.isFinite ? base : 30, 10) * (powerSaving ? 3 : 1)

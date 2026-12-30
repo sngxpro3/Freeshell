@@ -540,12 +540,21 @@ struct SessionsView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "antenna.radiowaves.left.and.right")
                     if sessions.broadcastEnabled {
-                        Text(lm.tf("terminal.broadcast.warning",
-                                   sessions.broadcastTargetCount))
+                        // 窄屏只留计数，避免警告长文案挤压导航栏
+                        // 监控/文件胶囊与标题；完整文案走无障碍标签
+                        // 与状态栏红色警告条。
+                        Text(sizeClass == .compact
+                             ? "\(sessions.broadcastTargetCount)"
+                             : lm.tf("terminal.broadcast.warning",
+                                     sessions.broadcastTargetCount))
                             .font(.caption.bold())
                     }
                 }
                 .foregroundColor(sessions.broadcastEnabled ? .red : .accentColor)
+                .accessibilityLabel(sessions.broadcastEnabled
+                    ? lm.tf("terminal.broadcast.warning",
+                            sessions.broadcastTargetCount)
+                    : lm.t("terminal.broadcast.on"))
             }
         }
     }
@@ -557,38 +566,72 @@ struct SessionsView: View {
     @ViewBuilder
     private func splitView(primary: TerminalSession,
                            secondary: TerminalSession) -> some View {
+        // 焦点确定化：focusedPaneID 未定/失效时以主窗格为焦点，
+        // 不再出现「两窗格都算焦点」的瞬间（双键盘条、双双抢
+        // 第一响应者与 PTY 尺寸）；onAppear 再落盘该焦点。
+        let effectiveFocusedID =
+            (focusedPaneID == primary.id || focusedPaneID == secondary.id)
+            ? focusedPaneID! : primary.id
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 12) {
                 Text(lm.t("terminal.split.title")).font(.caption.bold())
                 Spacer()
-                Button(lm.t("terminal.split.swap")) {
-                    let old = sessions.activeSessionID
-                    sessions.activeSessionID = sessions.splitSessionID
-                    sessions.splitSessionID = old
+                // 窄屏（折叠竖屏/分屏小窗）交换/关闭收为图标，
+                // 给导航栏监控/文件胶囊与标题留空间；宽屏文字。
+                if sizeClass == .compact {
+                    Button(action: swapSplitPanes) {
+                        Image(systemName: "arrow.left.arrow.right")
+                    }
+                    .accessibilityLabel(lm.t("terminal.split.swap"))
+                    Button(action: { sessions.splitSessionID = nil }) {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel(lm.t("terminal.split.close"))
+                } else {
+                    Button(lm.t("terminal.split.swap"),
+                           action: swapSplitPanes)
+                        .font(.caption)
+                    Button(lm.t("terminal.split.close")) {
+                        sessions.splitSessionID = nil
+                    }
+                    .font(.caption)
                 }
-                .font(.caption)
-                Button(lm.t("terminal.split.close")) {
-                    sessions.splitSessionID = nil
-                }
-                .font(.caption)
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
             .background(Color.secondary.opacity(0.1))
             GeometryReader { geo in
                 let sideBySide = geo.size.width >= 680
                     && geo.size.width >= geo.size.height * 0.85
-                if sideBySide {
-                    HStack(spacing: 1) {
-                        splitPane(primary)
-                        Divider()
-                        splitPane(secondary)
-                    }
-                } else {
-                    VStack(spacing: 1) {
-                        splitPane(primary)
-                        Divider()
-                        splitPane(secondary)
-                    }
+                // 两窗格恒为 ZStack 的同两个子视图、只改 frame/
+                // offset：旋转/折叠展开/Stage Manager 拖拽跨过
+                // 并排阈值时不重建 TerminalScreen（查找/字号/
+                // 弹窗/键盘条状态不丢、输出不重放），只换布局。
+                ZStack(alignment: .topLeading) {
+                    splitPane(primary, focusedID: effectiveFocusedID)
+                        .frame(width: sideBySide
+                               ? (geo.size.width - 1) / 2 : geo.size.width,
+                               height: sideBySide
+                               ? geo.size.height
+                               : (geo.size.height - 1) / 2)
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.35))
+                        .frame(width: sideBySide ? 1 : geo.size.width,
+                               height: sideBySide ? geo.size.height : 1)
+                        .offset(x: sideBySide
+                                ? (geo.size.width - 1) / 2 : 0,
+                                y: sideBySide
+                                ? 0 : (geo.size.height - 1) / 2)
+                        .allowsHitTesting(false)
+                    splitPane(secondary, focusedID: effectiveFocusedID)
+                        .frame(width: sideBySide
+                               ? (geo.size.width - 1) / 2 : geo.size.width,
+                               height: sideBySide
+                               ? geo.size.height
+                               : (geo.size.height - 1) / 2)
+                        .offset(x: sideBySide
+                                ? (geo.size.width + 1) / 2 : 0,
+                                y: sideBySide
+                                ? 0 : (geo.size.height + 1) / 2)
                 }
             }
         }
@@ -599,15 +642,26 @@ struct SessionsView: View {
         }
     }
 
-    private func splitPane(_ session: TerminalSession) -> some View {
-        TerminalScreen(session: session,
-                       showsKeyboardBar: TerminalKeyboardBarVisibility
-                           .splitPaneShowsKeyboardBar(
-                               focusedPaneID: focusedPaneID,
-                               paneID: session.id),
-                       paneID: session.id,
-                       isFocusedPane: focusedPaneID == nil
-                           || focusedPaneID == session.id)
+    private func swapSplitPanes() {
+        let old = sessions.activeSessionID
+        sessions.activeSessionID = sessions.splitSessionID
+        sessions.splitSessionID = old
+    }
+
+    private func splitPane(_ session: TerminalSession,
+                           focusedID: UUID) -> some View {
+        let isFocused = focusedID == session.id
+        return TerminalScreen(
+            session: session,
+            showsKeyboardBar: TerminalKeyboardBarVisibility
+                .splitPaneShowsKeyboardBar(focusedPaneID: focusedID,
+                                           paneID: session.id),
+            // 只有焦点窗格声明导航栏（标题+监控/文件/菜单一份），
+            // 非焦点窗格不声明，避免导航项合并重复与拥挤。
+            showsNavigationBarItems: isFocused,
+            // paneID 不下发：每窗格用自身唯一 id，同一会话在
+            // 另一窗口同时打开时不共用窗格身份抢 PTY 尺寸。
+            isFocusedPane: isFocused)
             .id(session.id)
             .environmentObject(state).environmentObject(sessions)
             .environmentObject(lm)
@@ -615,11 +669,12 @@ struct SessionsView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 2)
                     .stroke(Color.accentColor.opacity(
-                        focusedPaneID == session.id ? 0.55 : 0),
+                        isFocused ? 0.55 : 0),
                             lineWidth: 1.5)
                     .allowsHitTesting(false))
             .simultaneousGesture(TapGesture().onEnded {
-                // 只切焦点（键盘条归属），不改 active，避免窗格左右互换。
+                // 只切焦点（键盘条/导航按钮归属），不改 active，
+                // 避免窗格左右互换。
                 focusedPaneID = session.id
             })
     }

@@ -148,7 +148,7 @@ final class SecuritySyncPolicyTests: XCTestCase {
         XCTAssertEqual(MonitorTiming.effectiveInterval(
             base: 2, fullMode: true, powerSaving: false), 2)
         XCTAssertEqual(MonitorTiming.effectiveInterval(
-            base: 2, fullMode: false, powerSaving: false), 5)
+            base: 2, fullMode: false, powerSaving: false), 60)
         XCTAssertEqual(MonitorTiming.effectiveInterval(
             base: 2, fullMode: true, powerSaving: true), 6)
         XCTAssertEqual(MonitorTiming.customEffectiveInterval(

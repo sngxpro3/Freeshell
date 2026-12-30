@@ -709,10 +709,24 @@ struct TerminalScreen: View {
     var onOpenSFTP: (() -> Void)?
     /// 分屏非焦点窗格隐藏键盘条（项12），默认显示。
     var showsKeyboardBar: Bool = true
-    /// 窗格标识与焦点（分屏由 SessionsView 下发；单窗格默认
-    /// 以会话 id 为窗格 id 且为焦点）。
+    /// 分屏时只有焦点窗格挂导航栏标题/按钮（监控/文件/菜单），
+    /// 非焦点窗格不声明，避免两窗格导航项合并重复、拥挤，
+    /// 且按钮作用对象与焦点一致。单窗格默认显示。
+    var showsNavigationBarItems: Bool = true
+    /// 窗格标识与焦点（分屏由 SessionsView 下发焦点状态）。
+    /// paneID 为 nil 时用本视图实例唯一 id（ownPaneID）：
+    /// 同一会话在两个窗口/分屏+窗口同时打开时不共用窗格 id，
+    /// 否则 registerPane 互相覆盖、两处都驱动 PTY 尺寸抖动。
     var paneID: UUID?
     var isFocusedPane: Bool = true
+    @State private var ownPaneID = UUID()
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var effectivePaneID: UUID { paneID ?? ownPaneID }
+    /// 窄屏（iPhone 竖屏 / iPad 分屏 1/3 / Stage Manager 窄窗 /
+    /// Duo 折叠）：导航胶囊收紧、片段图标收进菜单，监控与
+    /// 文件仍图标+文字并排可发现。
+    private var isCompactWidth: Bool { horizontalSizeClass == .compact }
 
     @State private var fontSize: Double = 13
     @State private var pinchBaseFont: Double?
@@ -766,7 +780,9 @@ struct TerminalScreen: View {
                                custom: state.settings.customThemes)
     }
 
-    var body: some View {
+    /// 终端本体（不含导航栏声明）：分屏非焦点窗格只渲染本体，
+    /// 标题与导航按钮只由焦点窗格声明一份（见 body）。
+    private var terminalContent: some View {
         VStack(spacing: 0) {
             statusBar
             if let banner = session.loginBannerText, !banner.isEmpty {
@@ -777,7 +793,7 @@ struct TerminalScreen: View {
             }
             ZStack(alignment: .bottom) {
                 TerminalRepresentable(
-                    session: session, paneID: paneID ?? session.id,
+                    session: session, paneID: effectivePaneID,
                     isFocusedPane: isFocusedPane,
                     theme: theme, fontSize: fontSize,
                     fontName: state.settings.fontName,
@@ -825,6 +841,7 @@ struct TerminalScreen: View {
                         .foregroundColor(.white)
                         .cornerRadius(8)
                         .padding(.bottom, 14)
+                        .allowsHitTesting(false)
                 }
             }
             if !session.inlineImages.isEmpty {
@@ -837,24 +854,34 @@ struct TerminalScreen: View {
                 keyboardBar
             }
         }
-        .navigationBarTitle(session.title, displayMode: .inline)
-        .navigationBarItems(trailing: HStack(spacing: 12) {
-            // SFTP 主入口外置右上方（v1.0.7）：图标+文字胶囊，
-            // 不只藏在大菜单里；点按直达当前会话 SFTP（OSC 7 目录）。
-            Button(action: openSFTP) {
-                HStack(spacing: 4) {
-                    Image(systemName: "folder.fill")
-                    Text(lm.t("sftp.entry")).font(.caption.bold())
+    }
+
+    /// 导航栏右上方：监控与文件图标+文字胶囊并排外置（v1.0.10；
+    /// 文件 v1.0.7 已外置，监控此前只藏在大菜单里）。窄屏胶囊
+    /// 收紧、片段图标收进菜单（菜单内保留片段入口），标题仍有
+    /// 空间；菜单内监控/文件入口保留，与胶囊同走 openMonitor/
+    /// openSFTP（内嵌分段切换或独立弹窗，不变）。
+    private var navigationBarTrailing: some View {
+        HStack(spacing: isCompactWidth ? 8 : 12) {
+            entryCapsule(title: lm.t("monitor.entry.title"),
+                         systemImage: "chart.bar.fill", action: openMonitor)
+            entryCapsule(title: lm.t("sftp.entry"),
+                         systemImage: "folder.fill", action: openSFTP)
+            if !isCompactWidth {
+                Button(action: {
+                    presentExclusively { showSnippets = true }
+                }) {
+                    Image(systemName: "list.bullet.rectangle")
                 }
-                .padding(.horizontal, 9).padding(.vertical, 5)
-                .background(Color.accentColor.opacity(0.16))
-                .cornerRadius(999)
-            }
-            .accessibilityLabel(lm.t("sftp.entry"))
-            Button(action: { presentExclusively { showSnippets = true } }) {
-                Image(systemName: "list.bullet.rectangle")
+                .accessibilityLabel(lm.t("snippets.title"))
             }
             Menu {
+                Button(action: {
+                    presentExclusively { showSnippets = true }
+                }) {
+                    Label(lm.t("snippets.title"),
+                          systemImage: "list.bullet.rectangle")
+                }
                 Button(action: { presentExclusively { showFind = true } }) {
                     Label(lm.t("terminal.find"), systemImage: "magnifyingglass")
                 }
@@ -926,7 +953,43 @@ struct TerminalScreen: View {
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
-        })
+        }
+    }
+
+    /// 监控/文件外置胶囊：图标+文字，窄屏字号与内边距收紧、
+    /// 文字可微缩但不消失，保持可发现；点按区域不小于胶囊本体。
+    private func entryCapsule(title: String, systemImage: String,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: isCompactWidth ? 12 : 13,
+                                  weight: .semibold))
+                Text(title)
+                    .font(isCompactWidth ? .caption2.bold()
+                                         : .caption.bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(.horizontal, isCompactWidth ? 7 : 9)
+            .padding(.vertical, 5)
+            .background(Color.accentColor.opacity(0.16))
+            .cornerRadius(999)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
+    }
+
+    var body: some View {
+        Group {
+            if showsNavigationBarItems {
+                terminalContent
+                    .navigationBarTitle(session.title, displayMode: .inline)
+                    .navigationBarItems(trailing: navigationBarTrailing)
+            } else {
+                terminalContent
+            }
+        }
         .sheet(isPresented: $showSnippets) {
             SnippetPickerView { command in
                 recordRecentSnippet(command: command)
@@ -1259,6 +1322,7 @@ struct TerminalScreen: View {
             .foregroundColor(.secondary)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
+            .fsContentWidth(1100)
             .background(Color.secondary.opacity(0.12))
         }
         .buttonStyle(PlainButtonStyle())
@@ -1305,6 +1369,7 @@ struct TerminalScreen: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
+        .fsContentWidth(1100)
         .background(Color(UIColor.secondarySystemBackground))
         .onChange(of: findText) { _ in
             // 词变了旧高亮/计数即失效，清掉等下一次查找重建。
@@ -2392,7 +2457,7 @@ struct SessionMonitorSheet: View {
         }
         .onChange(of: session.state) { _ in refreshAttachment() }
         .onDisappear {
-            monitor.stop()
+            monitor.stop(markWidgetOffline: false)
             attachedGeneration = nil
         }
     }

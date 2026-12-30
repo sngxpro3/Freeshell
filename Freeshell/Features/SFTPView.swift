@@ -57,6 +57,17 @@ struct SFTPView: View {
         TransferConflictPolicy.resume.rawValue
     @State private var editTruncated = false
     @State private var previewTruncated = false
+    /// 保存反馈（v1.0.10）：成功 toast 自动消失且不挡操作；
+    /// 失败在编辑器内横幅明示原因并保留编辑内容可重试，
+    /// 不再把所有失败都误报为「远端已变更」冲突。
+    @State private var saveToastText: String?
+    /// toast 代次（连发不被上一条定时误清，同终端页口径）。
+    @State private var saveToastGeneration: Int = 0
+    @State private var saveToastIsError = false
+    /// 正在保存的文件路径：防重复点按；保存期间取消编辑、
+    /// 打开另一文件时，完成回调按路径核对不误关新编辑器。
+    @State private var editSavingPath: String?
+    @State private var editSaveError: String?
 
     private var conflictPolicy: TransferConflictPolicy {
         TransferConflictPolicy(rawValue: conflictPolicyRaw) ?? .resume
@@ -238,6 +249,7 @@ struct SFTPView: View {
                     .padding(8)
             }
         }
+        .overlay(saveToast, alignment: .bottom)
         .onAppear {
             if treeMode { ensureTreeLoaded() }
         }
@@ -264,9 +276,29 @@ struct SFTPView: View {
             set: { if !$0 { shareURLs = [] } })) {
             ShareSheet(items: shareURLs)
         }
-        .sheet(item: $editTarget, onDismiss: { editFocusLine = nil }) { file in
+        .sheet(item: $editTarget, onDismiss: {
+            editFocusLine = nil
+            editSaveError = nil
+        }) { file in
             NavigationView {
                 VStack(spacing: 0) {
+                    if let editSaveError {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(.red)
+                            Text(editSaveError)
+                                .font(.caption).foregroundColor(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            Button(action: { self.editSaveError = nil }) {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(.secondary)
+                            }
+                            .accessibilityLabel(lm.t("common.close"))
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(Color.red.opacity(0.10))
+                    }
                     if editTruncated {
                         Text(lm.t("sftp.edit.tooLarge"))
                             .font(.caption).foregroundColor(.orange)
@@ -300,19 +332,30 @@ struct SFTPView: View {
                 .navigationBarTitle(file.name, displayMode: .inline)
                 .navigationBarItems(
                     leading: Button(lm.t("common.cancel")) { editTarget = nil },
-                    trailing: Button(lm.t("common.save")) {
-                        saveEdit(file: file, force: false)
-                    }
-                    .disabled(editTruncated))
+                    trailing: HStack(spacing: 8) {
+                        if editSavingPath == file.path {
+                            ProgressView()
+                                .accessibilityLabel(lm.t("sftp.save.saving"))
+                        }
+                        Button(lm.t("common.save")) {
+                            saveEdit(file: file, force: false)
+                        }
+                        .disabled(editTruncated
+                                  || editSavingPath == file.path)
+                    })
             }
-        }
-        .alert(isPresented: $editConflict) {
-            Alert(title: Text(lm.t("sftp.edit.conflict.title")),
-                  message: Text(lm.t("sftp.edit.conflict")),
-                  primaryButton: .destructive(Text(lm.t("sftp.edit.force"))) {
-                      if let file = editTarget { saveEdit(file: file, force: true) }
-                  },
-                  secondaryButton: .cancel(Text(lm.t("common.cancel"))))
+            // 冲突确认挂在编辑器 sheet 内呈现：旧实现挂在父视图，
+            // sheet 打开时 alert 可能被吞/排队，用户看不到确认。
+            .alert(isPresented: $editConflict) {
+                Alert(title: Text(lm.t("sftp.edit.conflict.title")),
+                      message: Text(lm.t("sftp.edit.conflict")),
+                      primaryButton: .destructive(Text(lm.t("sftp.edit.force"))) {
+                          if let file = editTarget {
+                              saveEdit(file: file, force: true)
+                          }
+                      },
+                      secondaryButton: .cancel(Text(lm.t("common.cancel"))))
+            }
         }
         .sheet(isPresented: $showNewFolder) {
             NavigationView {
@@ -869,6 +912,7 @@ struct SFTPView: View {
                     editText = result.text
                     editMeta = result.meta
                     editTruncated = false
+                    editSaveError = nil
                     editFocusLine = focusLine
                     editTarget = file
                 }
@@ -976,15 +1020,87 @@ struct SFTPView: View {
         return top
     }
 
+    /// 保存反馈 toast：底部胶囊、自动消失、allowsHitTesting(false)
+    /// 不挡列表操作；失败原因较长时停留更久（见 showSaveToast）。
+    @ViewBuilder
+    private var saveToast: some View {
+        if let saveToastText {
+            HStack(spacing: 6) {
+                Image(systemName: saveToastIsError
+                      ? "exclamationmark.triangle.fill"
+                      : "checkmark.circle.fill")
+                    .foregroundColor(saveToastIsError ? .orange : .green)
+                Text(saveToastText)
+                    .font(.caption)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .background(Color.black.opacity(0.78))
+            .foregroundColor(.white)
+            .cornerRadius(999)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 18)
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        }
+    }
+
+    private func showSaveToast(_ text: String, isError: Bool = false,
+                               duration: Double = 2.4) {
+        saveToastIsError = isError
+        withAnimation(.easeInOut(duration: 0.2)) { saveToastText = text }
+        saveToastGeneration += 1
+        let generation = saveToastGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+            guard saveToastGeneration == generation else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                saveToastText = nil
+            }
+        }
+    }
+
     private func saveEdit(file: RemoteFile, force: Bool) {
+        // 快照文本/元数据：保存期间取消并打开另一文件，
+        // 不把新文件的文本写进旧路径。
+        let text = editText
+        let meta = editMeta
+        let truncated = editTruncated
+        editSavingPath = file.path
+        editSaveError = nil
         Task {
             do {
-                try await service.writeText(file: file, text: editText,
-                                            openedMeta: editMeta, force: force,
-                                            truncated: editTruncated)
-                await MainActor.run { editTarget = nil }
+                try await service.writeText(file: file, text: text,
+                                            openedMeta: meta, force: force,
+                                            truncated: truncated)
+                await MainActor.run {
+                    if editSavingPath == file.path { editSavingPath = nil }
+                    // 只关仍打开着的同一文件编辑器，不误关新打开的。
+                    if editTarget?.path == file.path { editTarget = nil }
+                    showSaveToast(lm.tf("sftp.save.success", file.name))
+                }
             } catch {
-                await MainActor.run { editConflict = true }
+                await MainActor.run {
+                    if editSavingPath == file.path { editSavingPath = nil }
+                    // 冲突与普通失败分离：writeText 冲突时抛的正是
+                    // sftp.edit.conflict 文案（force 时不会再抛冲突）；
+                    // 其余失败（未连接/超限/传输不完整/权限等）明示
+                    // 原因且保留编辑器，不再一律弹冲突确认。
+                    let reason = error.localizedDescription
+                    let isConflict = !force
+                        && reason == lm.t("sftp.edit.conflict")
+                    if editTarget?.path == file.path {
+                        if isConflict {
+                            editConflict = true
+                        } else {
+                            editSaveError = lm.tf("sftp.save.failed", reason)
+                        }
+                    } else {
+                        // 编辑器已关闭：原因以 toast 告知，不静默吞掉。
+                        showSaveToast(lm.tf("sftp.save.failed", reason),
+                                      isError: true, duration: 4.5)
+                    }
+                }
             }
         }
     }

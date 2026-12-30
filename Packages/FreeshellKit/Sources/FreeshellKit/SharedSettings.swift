@@ -1,13 +1,30 @@
 import Foundation
 
 /// 主 App 与 Widget 共享设置（App Group UserDefaults）。
-/// 目前同步界面语言选择，使小组件跟随 App 内手动语言而非只跟系统。
+/// 组 ID 运行时自动适配证书已授权组（AppGroupResolver），不再写死
+/// 默认组；无可用组时 defaults 为 nil、读写静默降级，UI 以
+/// isAppGroupAvailable 明示。目前同步界面语言选择，使小组件跟随
+/// App 内手动语言而非只跟系统。
 public enum SharedSettings {
     public static let languageKey = "freeshell.language"
 
-    private static var defaults: UserDefaults? {
-        UserDefaults(suiteName: WidgetSnapshotStore.defaultAppGroupID)
+    /// 当前选定的 App Group；nil 表示无可用组（降级中）。
+    public static var selectedAppGroupID: String? {
+        AppGroupResolver.selectedGroupID
     }
+
+    /// App Group 是否可用（设置页自检 / UI 降级提示用）。
+    public static var isAppGroupAvailable: Bool {
+        AppGroupResolver.isAppGroupAvailable
+    }
+
+    /// 共享 defaults（供 Shared 层待办等共用同一选组逻辑）；
+    /// 无可用组时 nil，不要回退 standard 冒充共享。
+    public static var sharedDefaults: UserDefaults? {
+        AppGroupResolver.sharedDefaults
+    }
+
+    private static var defaults: UserDefaults? { sharedDefaults }
 
     /// 主 App 写入语言选择（system / zh-Hans / zh-Hant / en）。
     public static func setLanguage(_ language: String) {

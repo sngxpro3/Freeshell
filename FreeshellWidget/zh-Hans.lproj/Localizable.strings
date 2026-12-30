@@ -25,9 +25,15 @@
 "widget.more_hosts" = "另有 %d 台";
 
 "widget.empty.no_snapshot_title" = "暂无监控数据";
-"widget.empty.no_snapshot_message" = "打开 Freeshell 主 App 并对主机采样后，这里会显示服务器状态。";
+"widget.empty.no_snapshot_message" = "打开 Freeshell 并连接一台主机，状态会自动同步到这里，无需打开监控页。";
 "widget.empty.no_hosts_title" = "暂无主机";
-"widget.empty.no_hosts_message" = "在 Freeshell 主 App 中添加并收藏主机，采样后即可在此查看。";
+"widget.empty.no_hosts_message" = "先在 Freeshell 中添加主机并连接一次，状态会自动同步到这里。";
+"widget.empty.inline" = "Freeshell · 打开 App 连接主机同步";
+"widget.empty.accessory" = "打开 Freeshell 连接主机同步";
+"widget.empty.compact" = "打开 Freeshell 连接主机自动同步。仍无数据：lcsign 关闭「移除 embedded」重签，删掉小组件重新添加。";
+"widget.empty.step.readd" = "3. 删除这个小组件，再重新添加";
+"widget.empty.step.resign" = "2. 仍无数据：用 lcsign 重签，关闭「移除 embedded」";
+"widget.empty.step.open" = "1. 打开 Freeshell 连接一台主机，自动同步";
 
 "widget.accessory.metrics" = "CPU %@ · 内存 %@ · 磁盘 %@";
 "widget.accessory.inline" = "● %@ · CPU %@";

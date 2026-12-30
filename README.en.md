@@ -15,7 +15,7 @@ No account · No subscription · No tracking · Unlimited servers · iOS 14+
 ![License](https://img.shields.io/badge/License-Apache--2.0-green?style=for-the-badge)
 ![Stars](https://img.shields.io/github/stars/sngxpro3/Freeshell?style=for-the-badge)
 
-**Current version v1.0.9 (10)** · Developer: 公众号少年歌行pro
+**Current version v1.0.10 (11)** · Developer: 公众号少年歌行pro
 
 📣 Telegram channel [@sngxpost](https://t.me/sngxpost) — releases and updates
 
@@ -164,7 +164,7 @@ A FinalShell-style server status panel on your phone:
 
 - Home-screen widgets as information panels (in the spirit of Scripting data panels): small/medium/large showing hostname, online status, CPU / memory / disk gauges, network rates, load, uptime and update time; medium/large can show several hosts.
 - Lock-screen widgets (iOS 16+): circular / rectangular / inline. Tapping a widget deep-links via `freeshell://host/<id>` to that host.
-- Widgets never open SSH: the main app samples and writes a snapshot to the App Group container; the extension only reads it. Snapshots older than 30 minutes are labeled stale instead of pretending to be live. If your signing tool strips the App Group entitlement, widgets show a degraded placeholder; keep the App Group when re-signing to restore them.
+- Widgets never open SSH: the main app samples and writes a snapshot to the App Group container; the extension only reads it. Snapshots older than 30 minutes are labeled stale instead of pretending to be live. If your signing tool strips the App Group entitlement, widgets show a degraded placeholder; keep the App Group when re-signing to restore them. Since v1.0.10 the app group auto-adapts to the certificate-authorized group (works with lcsign certificate signing; do not enable "remove embedded"), widget data is written automatically on host save/connect, and iOS 26+ widgets support Liquid Glass.
 - Shortcuts / App Intents (iOS 16+): "Open Freeshell", "Server Status", "Connect to Host" and "Run Command on Host" — the latter two take a host (and command) parameter, with bilingual titles. A Control Center widget (iOS 18+) connects to the first host; lock-screen widgets (iOS 16+) deep-link to a host. Widget language follows the in-app language choice.
 - 13 preset command snippets (system overview, disk ranking, port usage, Docker, logs, with `{{variables}}`), bilingual; existing users get them seeded once on upgrade without overwriting existing snippets, and deleted presets are not re-added.
 - Interactive widget buttons (iOS 17+) are intentionally not faked in v1 — deep links only; see source comments for why.
@@ -205,7 +205,7 @@ A FinalShell-style server status panel on your phone:
 
 ## 🧪 Invitation to Test
 
-**v1.0.9 is basically stable — real-device testing and feedback are warmly invited.**
+**v1.0.10 is basically stable — real-device testing and feedback are warmly invited.**
 
 1. **Install**: download `Freeshell.ipa` from [Releases](https://github.com/sngxpro3/Freeshell/releases/latest) and self-sign it; or add the AltStore source to AltStore/SideStore for one-tap install and updates:
    `https://raw.githubusercontent.com/sngxpro3/Freeshell/main/altstore-source.json`
@@ -248,6 +248,13 @@ A FinalShell-style server status panel on your phone:
 - [ ] v1.0.4: SFTP drag & drop (iOS 16+), highlighted editing, remote search; widget/Live Activity buttons (iOS 17+)
 
 ## 📝 Changelog
+
+### v1.0.10 (11) — 2026-12-30
+
+- Widget App Group auto-adaptation: reads certificate-authorized groups at runtime and picks a shared usable group instead of a hard-coded ID (lcsign certificate signing works; do not enable "remove embedded"); widget snapshots are written automatically on host save/connect/disconnect with low-frequency sampling while connected
+- Widget self-check in Settings (group availability/current group/snapshot time/host count); explicit empty-state recovery steps; iOS 26+ Liquid Glass with clear/tinted modes, frosted fallback below
+- SFTP save success toast and in-editor failure reasons with retry; real conflicts keep the force-overwrite confirmation
+- Monitor entry beside Files at the top-right of the terminal; iPad multi-window/Stage Manager/split-view and Duo fold layout audit fixes
 
 ### v1.0.9 (10) — 2026-12-30
 

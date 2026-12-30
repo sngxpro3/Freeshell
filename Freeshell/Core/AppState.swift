@@ -335,6 +335,7 @@ final class AppState: ObservableObject {
             try encoded.write(to: dataURL, options: [.atomic])
             protectFile(at: dataURL)
             lastSaveError = nil
+            WidgetSnapshotWriter.syncSavedHosts(state: self)
             return true
         } catch {
             lastSaveError = LocalizedErrorText.text(for: error)

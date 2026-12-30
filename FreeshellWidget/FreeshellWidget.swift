@@ -5,8 +5,9 @@
 //  Freeshell 桌面 / 锁屏小组件（信息面板风格）。
 //
 //  设计要点（参考 Scripting 信息面板的数据层与渲染分离思路）：
-//  - 数据层：主 App 采样后把 WidgetSnapshot 写入 App Group 容器
-//    （FreeshellKit.WidgetSnapshotStore），扩展只读快照，绝不在扩展里
+//  - 数据层：主 App 把 WidgetSnapshot 写入证书已授权的 App Group 容器
+//    （FreeshellKit.WidgetSnapshotStore，组 ID 运行时自动适配不写死，
+//    连接成功即写基础快照、连接期间低频采样补指标），扩展只读快照，绝不在扩展里
 //    发起 SSH 连接。扩展的内存 / 时间预算不适合做网络采样，凭据也不
 //    应该进入扩展进程。
 //  - 渲染层：按 WidgetFamily 分尺寸渲染；所有尺寸都显示更新时间，
@@ -39,6 +40,10 @@
 //  - 兼容：最低 iOS 14。锁屏 accessory 家族 iOS 16 门控，
 //    containerBackground iOS 17 门控；禁用 NavigationStack、
 //    foregroundStyle 等高版本 API（门控的除外）。
+//  - 液态玻璃：iOS 26+（编译器 6.2+）面板与按钮用 glassEffect，
+//    随系统透明/着色模式自适应，关键元素 widgetAccentable 标记；
+//    旧系统回退毛玻璃（iOS 15+ ultraThinMaterial，iOS 14 渐变），
+//    锁屏 accessory 始终透明让系统材质生效。
 //
 
 import WidgetKit
@@ -371,8 +376,7 @@ private struct HostActionButtons: View {
             .font(.system(size: 11, weight: .semibold))
             .lineLimit(1)
             .padding(.horizontal, 9).padding(.vertical, 5)
-            .background(Color.secondary.opacity(0.16))
-            .clipShape(Capsule())
+            .glassCapsuleBackground()
     }
 }
 
@@ -414,8 +418,7 @@ private struct LiveActivityActionButtons: View {
             .font(.system(size: 12, weight: .semibold))
             .lineLimit(1)
             .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(Color.secondary.opacity(0.18))
-            .clipShape(Capsule())
+            .glassCapsuleBackground()
     }
 }
 
@@ -430,6 +433,7 @@ private struct StatusDot: View {
         Circle()
             .fill(online ? Color.green : Color.red)
             .frame(width: size, height: size)
+            .widgetAccentableIfAvailable()
     }
 }
 
@@ -511,13 +515,16 @@ private struct UpdatedFooter: View {
     }
 }
 
-/// 无快照 / 无主机时的降级占位：明确说明需要打开主 App 采样，
-/// 而不是一片空白或假数据。
+/// 无快照 / 无主机时的降级占位：给出可执行指引而不是一片空白——
+/// 打开 App 连接主机自动同步；仍无数据多半是证书未授权 App Group，
+/// 需关 lcsign「移除 embedded」重签并删旧小组件重新添加。
+/// 中/大尺寸完整三步，小尺寸精简为一段（关键步骤不截断）。
 private struct EmptyStateView: View {
     let hasSnapshot: Bool
+    var isCompact: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: isCompact ? 4 : 6) {
             HStack(spacing: 6) {
                 StatusDot(online: false)
                 Text(L("widget.title"))
@@ -527,27 +534,51 @@ private struct EmptyStateView: View {
             Text(L(hasSnapshot ? "widget.empty.no_hosts_title" : "widget.empty.no_snapshot_title"))
                 .font(.system(size: 12, weight: .semibold))
                 .fixedSize(horizontal: false, vertical: true)
-            Text(L(hasSnapshot ? "widget.empty.no_hosts_message" : "widget.empty.no_snapshot_message"))
-                .font(.system(size: 11))
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if isCompact {
+                Text(L("widget.empty.compact"))
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .minimumScaleFactor(0.85)
+            } else {
+                Text(L(hasSnapshot ? "widget.empty.no_hosts_message" : "widget.empty.no_snapshot_message"))
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                stepText("widget.empty.step.open")
+                stepText("widget.empty.step.resign")
+                stepText("widget.empty.step.readd")
+            }
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
+
+    private func stepText(_ key: String) -> some View {
+        Text(L(key))
+            .font(.system(size: 11))
+            .fixedSize(horizontal: false, vertical: true)
+    }
 }
 
-/// 面板背景：系统背景色渐变，深浅色模式自动适配。
+/// 面板背景回退（iOS 26 以下）：毛玻璃 + 系统背景色渐变，
+/// 深浅色自动适配；iOS 14 无 Material 时只有渐变，不回归。
 private struct PanelBackground: View {
+    @ViewBuilder
     var body: some View {
-        LinearGradient(
-            gradient: Gradient(colors: [
-                Color(UIColor.systemBackground),
-                Color(UIColor.secondarySystemBackground)
-            ]),
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
+        ZStack {
+            if #available(iOS 15.0, *) {
+                Rectangle().fill(.ultraThinMaterial)
+            }
+            LinearGradient(
+                gradient: Gradient(colors: [
+                    Color(UIColor.systemBackground).opacity(0.72),
+                    Color(UIColor.secondarySystemBackground).opacity(0.72)
+                ]),
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
     }
 }
 
@@ -557,21 +588,68 @@ extension View {
     /// 锁屏 accessory 家族保持透明，让系统 vibrant 材质生效。
     @ViewBuilder
     func widgetPanelBackground(isAccessory: Bool) -> some View {
-        if #available(iOS 17.0, *) {
-            if isAccessory {
+        if isAccessory {
+            // 锁屏始终透明：系统 vibrant/玻璃材质与着色模式自行生效。
+            if #available(iOS 17.0, *) {
                 self.containerBackground(Color.clear, for: .widget)
             } else {
+                self
+            }
+        } else {
+            #if compiler(>=6.2)
+            if #available(iOSApplicationExtension 26.0, *) {
+                // 液态玻璃容器：随系统透明（Clear）与着色（Tinted）
+                // 模式自适应，不再压不透明渐变。
+                self.containerBackground(for: .widget) {
+                    Color.clear.glassEffect(.regular, in: Rectangle())
+                }
+            } else if #available(iOS 17.0, *) {
                 self.containerBackground(for: .widget) {
                     PanelBackground()
                 }
-            }
-        } else {
-            if isAccessory {
-                self
             } else {
                 self.background(PanelBackground())
             }
+            #else
+            if #available(iOS 17.0, *) {
+                self.containerBackground(for: .widget) {
+                    PanelBackground()
+                }
+            } else {
+                self.background(PanelBackground())
+            }
+            #endif
         }
+    }
+
+    /// 胶囊按钮背景：iOS 26+ 液态玻璃，旧系统半透明胶囊回退。
+    @ViewBuilder
+    func glassCapsuleBackground() -> some View {
+        #if compiler(>=6.2)
+        if #available(iOSApplicationExtension 26.0, *) {
+            self.glassEffect(.regular, in: Capsule())
+        } else {
+            self.background(Color.secondary.opacity(0.16))
+                .clipShape(Capsule())
+        }
+        #else
+        self.background(Color.secondary.opacity(0.16))
+            .clipShape(Capsule())
+        #endif
+    }
+
+    /// 着色/透明模式下进入强调组（iOS 16+ widgetAccentable，旧 SDK 编译期排除）。
+    @ViewBuilder
+    func widgetAccentableIfAvailable() -> some View {
+        #if compiler(>=5.7)
+        if #available(iOSApplicationExtension 16.0, *) {
+            self.widgetAccentable()
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 }
 
@@ -822,7 +900,7 @@ private struct AccessoryRectangularView: View {
                 Text(L("widget.title"))
                     .font(.system(size: 13, weight: .bold))
                     .lineLimit(1)
-                Text(L("widget.empty.no_snapshot_title"))
+                Text(L("widget.empty.accessory"))
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
                     .lineLimit(2)
@@ -844,7 +922,7 @@ private struct AccessoryInlineView: View {
                 Text(Lf("widget.accessory.inline", host.name, Fmt.percent(host.cpuPercent)))
             }
         } else {
-            Text(L("widget.title"))
+            Text(L("widget.empty.inline"))
         }
     }
 }
@@ -909,14 +987,16 @@ struct FreeshellWidgetEntryView: View {
     @ViewBuilder
     private var systemContent: some View {
         if entry.hosts.isEmpty {
-            EmptyStateView(hasSnapshot: entry.snapshot != nil)
+            EmptyStateView(hasSnapshot: entry.snapshot != nil,
+                           isCompact: family == .systemSmall)
         } else if family == .systemSmall {
             // hosts 非空已由上一分支保证，firstHost 必有值；
             // 仍用 if let 兜底，避免强制解包。
             if let host = entry.firstHost {
                 SmallView(entry: entry, host: host)
             } else {
-                EmptyStateView(hasSnapshot: entry.snapshot != nil)
+                EmptyStateView(hasSnapshot: entry.snapshot != nil,
+                               isCompact: family == .systemSmall)
             }
         } else if family == .systemLarge {
             HostListView(entry: entry, maxHosts: 5, detailed: true)

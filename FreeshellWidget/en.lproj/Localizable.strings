@@ -25,9 +25,15 @@
 "widget.more_hosts" = "+%d more";
 
 "widget.empty.no_snapshot_title" = "No monitoring data yet";
-"widget.empty.no_snapshot_message" = "Open the Freeshell app and sample a host to see its status here.";
+"widget.empty.no_snapshot_message" = "Open Freeshell and connect to a host; its status syncs here automatically, no need to open the monitor page.";
 "widget.empty.no_hosts_title" = "No hosts yet";
-"widget.empty.no_hosts_message" = "Add and favorite hosts in the Freeshell app, then sample them to see status here.";
+"widget.empty.no_hosts_message" = "Add a host in Freeshell and connect once; its status will sync here automatically.";
+"widget.empty.inline" = "Freeshell · Open app & connect to sync";
+"widget.empty.accessory" = "Open Freeshell & connect a host";
+"widget.empty.compact" = "Open Freeshell and connect a host to sync. Still empty? Re-sign in lcsign with “Remove embedded” off, then delete & re-add this widget.";
+"widget.empty.step.readd" = "3. Delete this widget and add it again";
+"widget.empty.step.resign" = "2. Still empty? Re-sign with lcsign, “Remove embedded” OFF";
+"widget.empty.step.open" = "1. Open Freeshell and connect a host to sync";
 
 "widget.accessory.metrics" = "CPU %@ · MEM %@ · DSK %@";
 "widget.accessory.inline" = "● %@ · CPU %@";

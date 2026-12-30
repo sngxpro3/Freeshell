@@ -25,9 +25,15 @@
 "widget.more_hosts" = "另有 %d 臺";
 
 "widget.empty.no_snapshot_title" = "尚無監控資料";
-"widget.empty.no_snapshot_message" = "開啟 Freeshell 主 App 並對主機取樣後，這裡會顯示伺服器狀態。";
+"widget.empty.no_snapshot_message" = "開啟 Freeshell 並連線一台主機，狀態會自動同步到這裡，無需開啟監控頁。";
 "widget.empty.no_hosts_title" = "尚無主機";
-"widget.empty.no_hosts_message" = "在 Freeshell 主 App 中新增並收藏主機，取樣後即可在此檢視。";
+"widget.empty.no_hosts_message" = "先在 Freeshell 中新增主機並連線一次，狀態會自動同步到這裡。";
+"widget.empty.inline" = "Freeshell · 開啟 App 連線主機同步";
+"widget.empty.accessory" = "開啟 Freeshell 連線主機同步";
+"widget.empty.compact" = "開啟 Freeshell 連線主機自動同步。仍無資料：lcsign 關閉「移除 embedded」重簽，刪掉小工具重新加入。";
+"widget.empty.step.readd" = "3. 刪除這個小工具，再重新加入";
+"widget.empty.step.resign" = "2. 仍無資料：用 lcsign 重簽，關閉「移除 embedded」";
+"widget.empty.step.open" = "1. 開啟 Freeshell 連線一台主機，自動同步";
 
 "widget.accessory.metrics" = "CPU %@ · 記憶體 %@ · 磁碟 %@";
 "widget.accessory.inline" = "● %@ · CPU %@";

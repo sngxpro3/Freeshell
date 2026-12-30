@@ -69,15 +69,15 @@ final class MonitorService: ObservableObject {
     /// 快照是否已过期（超过有效间隔 3 倍且至少 30 秒无成功采样）。
     func isStale(now: Date = Date(), state: AppState) -> Bool {
         guard snapshot != nil else { return false }
-        let interval = MonitorTiming.effectiveInterval(
+        let interval = WidgetSamplingPolicy.interval(
             base: state.settings.monitorIntervalSeconds, fullMode: fullMode,
             powerSaving: state.settings.powerSavingEnabled
                 || ProcessInfo.processInfo.isLowPowerModeEnabled)
         guard let lastSuccessAt else { return true }
         return now.timeIntervalSince(lastSuccessAt)
-            > MonitorTiming.staleAfter(effectiveInterval: interval)
+            > WidgetSamplingPolicy.staleAfter(effectiveInterval: interval)
     }
-    /// 全量模式（监控页可见时）：重脚本每轮跑；否则每 5 轮跑一次降抢占。
+    /// 全量模式（监控页可见时）：高频采样、重脚本每轮跑；否则低频采样（WidgetSamplingPolicy）。
     var fullMode = false
     private var task: Task<Void, Never>?
     private var previous: MonitorSnapshot?
@@ -96,6 +96,9 @@ final class MonitorService: ObservableObject {
         boundHostMonitorEnabled = host.monitorEnabled
         boundHost = host
         boundState = state
+        // 连接成功即写基础快照（主机名/在线），不依赖打开监控页采样；
+        // 指标由随后低频采样补齐。monitorEnabled 只管采样，不管在线状态。
+        WidgetSnapshotWriter.writeBasic(host: host, online: true, state: state)
         guard host.monitorEnabled || explicit else {
             snapshot = nil
             history = []
@@ -130,8 +133,10 @@ final class MonitorService: ObservableObject {
                         timeout: 20)
                     guard self.isCurrent(gen) else { return }
                     var snap = MonitorParser.parse(output, previous: self.previous)
-                    // 重脚本低频合并：非全量模式每 5 轮一次，其余沿用上帧重数据。
-                    if self.fullMode || self.round % 5 == 1 {
+                    // 重脚本低频合并：监控页每轮，非监控页每 10 轮
+                    // （低频采样下约 10 分钟），其余沿用上帧重数据。
+                    if WidgetSamplingPolicy.shouldRunHeavyScript(
+                        round: self.round, fullMode: self.fullMode) {
                         if let heavy = try? await Self.execWithTimeout(
                             connection: connection,
                             command: MonitorScript.heavyScript, timeout: 20) {
@@ -188,7 +193,9 @@ final class MonitorService: ObservableObject {
                     await self.sampleCustomCards(connection: connection,
                                                  state: state, generation: gen)
                 }
-                let interval = MonitorTiming.effectiveInterval(
+                // 监控页高频不变；非监控页低频 60 秒、省电/低电量
+                // 180 秒，只为小组件供数，不抢终端通道。
+                let interval = WidgetSamplingPolicy.interval(
                     base: state.settings.monitorIntervalSeconds,
                     fullMode: self.fullMode,
                     powerSaving: state.settings.powerSavingEnabled
@@ -315,14 +322,16 @@ final class MonitorService: ObservableObject {
         lastCustomSample = lastCustomSample.filter { validIDs.contains($0.key) }
     }
 
-    func stop() {
+    /// - Parameter markWidgetOffline: 停止即把小组件标离线（断开/切主机）。
+    ///   仅页面消失、会话仍连接时整合方可传 false，避免误标离线。
+    func stop(markWidgetOffline: Bool = true) {
         generation += 1
         task?.cancel()
         task = nil
         isSampling = false
         // 停止采样（断开/切主机）即把小组件标离线并刷新，
-        // 不等 30 秒节流窗口。
-        if let host = boundHost, let state = boundState, lastSuccessAt != nil {
+        // 不等 30 秒节流窗口；从未采样成功也标（基础快照已写在线）。
+        if markWidgetOffline, let host = boundHost, let state = boundState {
             WidgetSnapshotWriter.write(host: host, snapshot: snapshot,
                                        online: false, state: state)
         }
@@ -348,10 +357,48 @@ final class MonitorService: ObservableObject {
 }
 
 /// 把监控快照写入 App Group，供小组件信息面板读取；同时刷新小组件时间线。
+/// 组 ID 由 Kit 自动适配证书授权组（AppGroupResolver），此处不写死。
+///
+/// 整合点（SessionManager/AppState 不在本文件改动范围，由父级接入）：
+/// - 保存/删除/导入主机后：`WidgetSnapshotWriter.syncSavedHosts(state: state,
+///   onlineHostIDs: <当前已连接主机 id 集合>)`（未知在线集合时传 nil，
+///   只同步名单不改在线标记）；
+/// - 连接成功：`WidgetSnapshotWriter.writeBasic(host: host, online: true, state: state)`
+///   （MonitorService.start 已调用，会话层直连路径可再调一次，幂等）；
+/// - 断开/连接失败：`WidgetSnapshotWriter.writeBasic(host: host, online: false, state: state)`。
 enum WidgetSnapshotWriter {
+    /// 基础快照：主机名/在线状态，不依赖监控页采样。
+    static func writeBasic(host: HostProfile, online: Bool, state: AppState) {
+        let order = state.hosts.sorted {
+            ($0.isFavorite ? 0 : 1, $0.sortIndex) < ($1.isFavorite ? 0 : 1, $1.sortIndex)
+        }.map { $0.id }
+        WidgetSnapshotStore().upsertBasicHost(
+            host, online: online,
+            validHostIDs: Set(state.hosts.map { $0.id }), order: order)
+        reloadTimelines()
+    }
+
+    /// 同步全部已保存主机名单为基础快照（保存/删除/导入主机后）。
+    static func syncSavedHosts(state: AppState,
+                               onlineHostIDs: Set<UUID>? = nil) {
+        WidgetSnapshotStore().syncBasicHosts(
+            state.hosts, onlineHostIDs: onlineHostIDs)
+        reloadTimelines()
+    }
+
+    static func reloadTimelines() {
+        #if canImport(WidgetKit)
+        if #available(iOS 14.0, *) {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+        #endif
+    }
+
     static func write(host: HostProfile, snapshot: MonitorSnapshot?, online: Bool, state: AppState) {
         var current = WidgetSnapshotStore().load() ?? WidgetSnapshot(generatedAt: Date(), hosts: [])
-        let entry = WidgetHostSnapshot(
+        // 无新采样（断开/失败）时保留已有指标供对照，只改在线状态。
+        let existing = current.hosts.first { $0.id == host.id }
+        var entry = WidgetHostSnapshot(
             id: host.id,
             name: host.name.isEmpty ? host.hostname : host.name,
             hostname: host.hostname,
@@ -368,6 +415,15 @@ enum WidgetSnapshotWriter {
             netRxRate: snapshot?.netRxRate,
             netTxRate: snapshot?.netTxRate,
             updatedAt: Date())
+        if snapshot == nil, let existing = existing {
+            entry.cpuPercent = existing.cpuPercent
+            entry.memoryPercent = existing.memoryPercent
+            entry.diskPercent = existing.diskPercent
+            entry.load1 = existing.load1
+            entry.uptimeSeconds = existing.uptimeSeconds
+            entry.netRxRate = existing.netRxRate
+            entry.netTxRate = existing.netTxRate
+        }
         // 已删主机条目一并清掉，不残留小组件。
         let validIDs = Set(state.hosts.map { $0.id })
         current.hosts.removeAll { $0.id == host.id || !validIDs.contains($0.id) }
@@ -381,10 +437,6 @@ enum WidgetSnapshotWriter {
         }
         current.generatedAt = Date()
         try? WidgetSnapshotStore().save(current)
-        #if canImport(WidgetKit)
-        if #available(iOS 14.0, *) {
-            WidgetCenter.shared.reloadAllTimelines()
-        }
-        #endif
+        reloadTimelines()
     }
 }

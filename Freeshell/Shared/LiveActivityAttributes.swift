@@ -82,11 +82,11 @@ enum SharedPendingActionStore {
     }
 
     private static var defaults: UserDefaults? {
-        UserDefaults(suiteName: WidgetSnapshotStore.defaultAppGroupID)
+        SharedSettings.sharedDefaults
     }
 
     /// App Group 是否可用（签名失效退化判断，UI 可据此隐藏按钮文案承诺）。
-    static var isAppGroupAvailable: Bool { defaults != nil }
+    static var isAppGroupAvailable: Bool { SharedSettings.isAppGroupAvailable }
 
     static func save(kind: SharedPendingActionKind, hostID: String,
                      command: String? = nil) {

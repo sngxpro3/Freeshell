@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Publish Release v1.0.9 with IPA + SHA256"
+        description: "Publish Release v1.0.10 with IPA + SHA256"
         type: boolean
         default: false
   push:
@@ -111,16 +111,16 @@ jobs:
             dist/Freeshell.ipa.sha256
           if-no-files-found: error
 
-      - name: Publish Release v1.0.9
+      - name: Publish Release v1.0.10
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && matrix.runner == 'macos-26' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0.9 >/dev/null 2>&1; then
-            echo "Release v1.0.9 exists, uploading assets with --clobber"
-            gh release upload v1.0.9 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 --clobber
+          if gh release view v1.0.10 >/dev/null 2>&1; then
+            echo "Release v1.0.10 exists, uploading assets with --clobber"
+            gh release upload v1.0.10 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 --clobber
           else
-            gh release create v1.0.9 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 \
-              --title "Freeshell v1.0.9" \
-              --notes "v1.0.9：SFTP 编辑上限默认放开到 5MB，设置可调 1–20MB，超限弹窗提醒并可调整；修复文件删除无效（确认弹窗冲突、目录删除不查结果、静默失败），支持批量删除；文件修改后目录树增量更新不整树刷新。未签名 IPA，需自行签名。最低 iOS 14.0。v1.0.9: SFTP edit limit raised to 5 MB by default (adjustable 1–20 MB in Settings) with over-limit prompt; fix ineffective file deletion and add batch delete; incremental tree updates after edits. Unsigned IPA. Minimum iOS 14.0."
+            gh release create v1.0.10 dist/Freeshell.ipa dist/Freeshell.ipa.sha256 \
+              --title "Freeshell v1.0.10" \
+              --notes "v1.0.10：小组件 App Group 自动适配证书已授权组（lcsign 证书直签可用，勿开移除 embedded）、保存主机/连接自动写小组件数据、低频采样、设置自检与空状态处理指引、iOS 26 液态玻璃；SFTP 保存成功/失败提示；监控入口外置到终端右上方；iPad/Duo 分屏多窗口布局核查修复。未签名 IPA，需自行签名。最低 iOS 14.0。v1.0.10: widget App Group auto-adapts to certificate-authorized groups, automatic widget data on save/connect, low-frequency sampling, self-check and empty-state guidance, iOS 26 Liquid Glass; SFTP save feedback; Monitor entry beside Files; iPad/Duo layout fixes. Unsigned IPA. Minimum iOS 14.0."
           fi

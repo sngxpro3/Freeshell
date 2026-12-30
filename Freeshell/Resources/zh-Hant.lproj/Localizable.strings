@@ -275,6 +275,17 @@
 "settings.keyboardbar.order.reset" = "還原預設順序";
 "settings.connection" = "連線";
 "settings.liveactivity" = "Live Activity（iOS 16.1+）";
+"settings.widget.title" = "小工具";
+"settings.widget.group.status" = "App Group";
+"settings.widget.group.available" = "可用";
+"settings.widget.group.unavailable" = "不可用（小工具讀不到資料）";
+"settings.widget.group.current" = "目前群組";
+"settings.widget.group.none" = "無";
+"settings.widget.snapshot.updated" = "快照更新";
+"settings.widget.snapshot.never" = "從未寫入";
+"settings.widget.snapshot.hosts" = "%d 台主機";
+"settings.widget.refresh" = "重新檢測";
+"settings.widget.help" = "憑證未授權 App Group 時小工具讀不到資料。用 lcsign 重簽並關閉「移除 embedded」，再刪除舊小工具重新加入；連線一台主機後會自動同步。";
 "settings.disconnect.notify" = "斷開時通知";
 "settings.background.note" = "iOS 不允許 App 在背景長期保持 SSH 連線：切到背景後連線可能被系統暫停或斷開，回到前景會自動重新連線；用 tmux 工作階段可保留工作階段狀態。Live Activity 只顯示最近一次已知狀態，不代表背景連線仍存續。";
 "deploykey.title" = "一鍵部署公鑰";
@@ -812,3 +823,7 @@
 "sftp.delete.batch.confirm" = "確定刪除選取的 %d 項？目錄將遞迴刪除，此操作不可恢復。";
 "sftp.delete.batch" = "刪除選取（%d）";
 "sftp.delete.stillExists" = "刪除後檔案仍存在，可能權限不足。";
+"monitor.entry.title" = "監控";
+"sftp.save.success" = "已儲存 %@";
+"sftp.save.failed" = "儲存失敗：%@";
+"sftp.save.saving" = "儲存中…";

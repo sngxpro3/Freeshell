@@ -275,6 +275,17 @@
 "settings.keyboardbar.order.reset" = "Reset to Default";
 "settings.connection" = "Connection";
 "settings.liveactivity" = "Live Activity (iOS 16.1+)";
+"settings.widget.title" = "Widget";
+"settings.widget.group.status" = "App Group";
+"settings.widget.group.available" = "Available";
+"settings.widget.group.unavailable" = "Unavailable (widget cannot read data)";
+"settings.widget.group.current" = "Current group";
+"settings.widget.group.none" = "None";
+"settings.widget.snapshot.updated" = "Snapshot updated";
+"settings.widget.snapshot.never" = "Never written";
+"settings.widget.snapshot.hosts" = "%d hosts";
+"settings.widget.refresh" = "Re-check";
+"settings.widget.help" = "If your certificate does not authorize an App Group, the widget cannot read data. Re-sign with lcsign with “Remove embedded” off, delete the old widget and add it again; connecting a host then syncs automatically.";
 "settings.disconnect.notify" = "Notify on Disconnect";
 "settings.background.note" = "iOS does not allow apps to keep SSH connections alive indefinitely in the background: the connection may be suspended or dropped, and Freeshell reconnects when you return. Use a tmux session to keep your work. Live Activity only shows the last known state.";
 "deploykey.title" = "Deploy Public Key";
@@ -813,3 +824,7 @@
 "sftp.delete.batch.confirm" = "Delete the %d selected items? Directories are removed recursively. This cannot be undone.";
 "sftp.delete.batch" = "Delete selected (%d)";
 "sftp.delete.stillExists" = "The item still exists after deletion; permission may be insufficient.";
+"monitor.entry.title" = "Monitor";
+"sftp.save.success" = "Saved %@";
+"sftp.save.failed" = "Save failed: %@";
+"sftp.save.saving" = "Saving…";
