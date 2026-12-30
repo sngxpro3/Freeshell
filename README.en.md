@@ -21,7 +21,22 @@ No account · No subscription · No tracking · Unlimited servers · iOS 14+
 
 </div>
 
+
+## 🌟 Why Freeshell
+
+> **Self-developed and open source, full-featured and genuinely enough, free with no limits.** Manage all your servers from one iPhone — no paywall for basic features, and your credentials never leave your device.
+
+- 🆓 **Free, unlimited**: unlimited servers, no account, no subscription, no ads, no tracking SDKs
+- 📁 **Visual SFTP file management, no commands needed**: browse the server as an expandable folder tree, tap a file to edit and save online, upload/download/rename/delete/chmod — edit configs without `vi`/`nano` or memorizing paths
+- 🖥️ **FinalShell-style monitor**: per-core CPU, memory, disk, network, processes, Docker and systemd at a glance, zero install on the server
+- ⌨️ **A terminal tuned for phones**: two-row keyboard bar, one-tap command strip, paste protection, clipboard sync, session restore, auto-reconnect with tmux
+- 🔐 **Credentials stay on your device**: Keychain storage, host-key verification, per-host biometrics, encrypted backup to your own WebDAV/iCloud
+- 🌐 **Simplified Chinese / Traditional Chinese / English**, **iOS 14+**, widgets, lock-screen widgets, Live Activities and Shortcuts included
+- 📦 **One-tap install and updates via the AltStore source**, or self-sign the Release IPA
+
 ## 📖 Contents
+- [🌟 Why Freeshell](#-why-freeshell)
+- [🧪 Invitation to Test](#-invitation-to-test)
 
 - [✨ Feature Table](#-feature-table)
 - [🖥️ Host Management](#️-host-management)
@@ -186,6 +201,16 @@ A FinalShell-style server status panel on your phone:
 4. Host detail has Terminal / Files / Monitor / Forward tabs; the Sessions tab manages simultaneous connections.
 5. Manage snippets with `{{variable}}` placeholders and multi-host batch execution.
 6. In Settings: generate/import keys, enable app lock, switch language, encrypted backup and sync.
+
+
+## 🧪 Invitation to Test
+
+**v1.0.9 is basically stable — real-device testing and feedback are warmly invited.**
+
+1. **Install**: download `Freeshell.ipa` from [Releases](https://github.com/sngxpro3/Freeshell/releases/latest) and self-sign it; or add the AltStore source to AltStore/SideStore for one-tap install and updates:
+   `https://raw.githubusercontent.com/sngxpro3/Freeshell/main/altstore-source.json`
+2. **Feedback**: [GitHub Issues](https://github.com/sngxpro3/Freeshell/issues) or Telegram [@sngxpost](https://t.me/sngxpost). Please include device model, iOS version, app version and steps to reproduce (never post server addresses or credentials).
+3. **Focus areas**: first-connection host-key trust, password/key login, SFTP tree browsing and online editing, monitor data, reconnect after network loss, background restore, widgets, and language switching.
 
 ## 📦 Installation
 
